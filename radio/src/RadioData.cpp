@@ -202,8 +202,13 @@ static bool createRmnet(const std::string& parent, const std::string& name, uint
      * acknowledgement before it sends a flow's uplink again */
     struct ifla_rmnet_flags flags = {
             .flags = RMNET_FLAGS_INGRESS_DEAGGREGATION | RMNET_FLAGS_INGRESS_MAP_COMMANDS,
-            .mask = RMNET_FLAGS_INGRESS_DEAGGREGATION | RMNET_FLAGS_INGRESS_MAP_COMMANDS,
+            .mask = RMNET_FLAGS_INGRESS_DEAGGREGATION | RMNET_FLAGS_INGRESS_MAP_COMMANDS |
+                    RMNET_FLAGS_INGRESS_MAP_CKSUMV4,
     };
+    /* QMAPv3 downlink carries a checksum trailer */
+    if (propInt("dl_proto", QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP) ==
+        QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV3)
+        flags.flags |= RMNET_FLAGS_INGRESS_MAP_CKSUMV4;
     addAttr(&req, IFLA_RMNET_FLAGS, &flags, sizeof(flags));
     endNest(&req, data);
     endNest(&req, linkinfo);
@@ -306,16 +311,25 @@ bool RadioData::prepareDataPath() {
                 in, QMI_DATA_ENDPOINT_TYPE_EMBEDDED, epIface, nullptr);
         qmi_message_wda_set_data_format_input_set_link_layer_protocol(
                 in, QMI_WDA_LINK_LAYER_PROTOCOL_RAW_IP, nullptr);
-        auto agg = qmap ? QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP
-                        : QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED;
-        qmi_message_wda_set_data_format_input_set_uplink_data_aggregation_protocol(in, agg, nullptr);
-        qmi_message_wda_set_data_format_input_set_downlink_data_aggregation_protocol(in, agg,
+        /*
+         * QMAP both ways (QMAPv3 downlink needs IPA checksum offload,
+         * which the kernel driver does not set up), one datagram of at
+         * most 2048 bytes per transfer (the IPA receive buffers are
+         * smaller than the modem's default aggregate size).
+         */
+        auto ul = qmap ? QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP
+                       : QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED;
+        auto dl = qmap ? static_cast<QmiWdaDataAggregationProtocol>(
+                                 propInt("dl_proto", QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP))
+                       : QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED;
+        qmi_message_wda_set_data_format_input_set_uplink_data_aggregation_protocol(in, ul, nullptr);
+        qmi_message_wda_set_data_format_input_set_downlink_data_aggregation_protocol(in, dl,
                                                                                       nullptr);
         if (qmap) {
             qmi_message_wda_set_data_format_input_set_downlink_data_aggregation_max_datagrams(
-                    in, 32, nullptr);
+                    in, propInt("dl_datagrams", 1), nullptr);
             qmi_message_wda_set_data_format_input_set_downlink_data_aggregation_max_size(
-                    in, 16384, nullptr);
+                    in, propInt("dl_size", 2048), nullptr);
         }
         auto out = QMI_SYNC(wda, set_data_format, m.wda, in, &err);
         qmi_message_wda_set_data_format_input_unref(in);
@@ -351,8 +365,11 @@ bool RadioData::prepareDataPath() {
         qmi_message_wds_bind_mux_data_port_input_set_endpoint_info(
                 in, QMI_DATA_ENDPOINT_TYPE_EMBEDDED, epIface, nullptr);
         qmi_message_wds_bind_mux_data_port_input_set_mux_id(in, propInt("mux_id", 1), nullptr);
-        qmi_message_wds_bind_mux_data_port_input_set_client_type(in, QMI_WDS_CLIENT_TYPE_TETHERED,
-                                                                 nullptr);
+        /* The phone's own data call: only a tethering client is "tethered" */
+        int clientType = propInt("client_type", -1);
+        if (clientType >= 0)
+            qmi_message_wds_bind_mux_data_port_input_set_client_type(
+                    in, static_cast<QmiWdsClientType>(clientType), nullptr);
         auto out = QMI_SYNC(wds, bind_mux_data_port, m.wds, in, &err);
         qmi_message_wds_bind_mux_data_port_input_unref(in);
         if (!out) {
