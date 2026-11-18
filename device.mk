@@ -90,5 +90,12 @@ PRODUCT_SOONG_NAMESPACES += \
     $(DEVICE_PATH) \
     kernel/mainline/configs
 
+# Telephony: the QMI radio HAL
+PRODUCT_PACKAGES += \
+    android.hardware.radio-service.qmi
+
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml
+
 # VINTF
 TARGET_FOLLOWS_LATEST_VINTF_TARGET_LEVEL := true

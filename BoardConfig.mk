@@ -108,3 +108,6 @@ TARGET_RECOVERY_UI_BLANK_UNBLANK_ON_INIT := true
 # The panel driver names the backlight after the DSI device, on every panel
 TARGET_RECOVERY_UI_BRIGHTNESS_FILE := /sys/class/backlight/5e94000.dsi.0/brightness
 TARGET_RECOVERY_UI_MAX_BRIGHTNESS_FILE := /sys/class/backlight/5e94000.dsi.0/max_brightness
+
+# SELinux
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor

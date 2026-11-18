@@ -1,0 +1,9 @@
+# The QMI radio HAL: QRTR (DPM), the QMUX port, rmnet links on the IPA netdev
+allow hal_radio_default wwan_device:chr_file rw_file_perms;
+allow hal_radio_default self:qipcrtr_socket create_socket_perms_no_ioctl;
+allow hal_radio_default self:netlink_route_socket { create_socket_perms_no_ioctl nlmsg_write };
+allow hal_radio_default self:udp_socket create_socket_perms;
+allowxperm hal_radio_default self:udp_socket ioctl { SIOCGIFFLAGS SIOCSIFFLAGS SIOCGIFMTU SIOCSIFMTU };
+allow hal_radio_default self:capability { net_admin net_raw };
+
+set_prop(hal_radio_default, vendor_qmiril_prop)
