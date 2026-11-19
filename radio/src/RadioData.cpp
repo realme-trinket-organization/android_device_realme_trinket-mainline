@@ -1052,4 +1052,56 @@ ScopedAStatus RadioData::deactivateDataCall(int32_t serial, int32_t cid,
     return ok();
 }
 
+/*
+ * Handover of a PDN between LTE and Wi-Fi (the ePDG tunnel is the AP's,
+ * through IWLAN): nothing to prepare in the modem. Telephony brings the
+ * tunnel up and then deactivates the LTE call with reason HANDOVER, or sets
+ * the LTE call up again on the way back.
+ */
+ScopedAStatus RadioData::startHandover(int32_t serial, int32_t callId) {
+    LOG_CALL << callId;
+    respond()->startHandoverResponse(noError(serial));
+    return ok();
+}
+
+ScopedAStatus RadioData::cancelHandover(int32_t serial, int32_t callId) {
+    LOG_CALL << callId;
+    respond()->cancelHandoverResponse(noError(serial));
+    return ok();
+}
+
+/*
+ * PDU session ids (1-15, TS 24.007): Telephony asks for one before every
+ * IWLAN data call, for a later handover to 5G. LTE has no use for them, so
+ * they are only handed out and taken back.
+ */
+ScopedAStatus RadioData::allocatePduSessionId(int32_t serial) {
+    LOG_CALL;
+    int32_t id = 0;
+    {
+        std::lock_guard lk(mCallLock);
+        for (int i = 0; i < 15 && !id; i++) {
+            if (!(mPduSessionIds & (1u << i))) {
+                mPduSessionIds |= 1u << i;
+                id = i + 1;
+            }
+        }
+    }
+    if (id)
+        respond()->allocatePduSessionIdResponse(noError(serial), id);
+    else
+        respond()->allocatePduSessionIdResponse(errorResponse(serial, RadioError::NO_RESOURCES), 0);
+    return ok();
+}
+
+ScopedAStatus RadioData::releasePduSessionId(int32_t serial, int32_t id) {
+    LOG_CALL << id;
+    {
+        std::lock_guard lk(mCallLock);
+        if (id >= 1 && id <= 15) mPduSessionIds &= ~(1u << (id - 1));
+    }
+    respond()->releasePduSessionIdResponse(noError(serial));
+    return ok();
+}
+
 }  // namespace oneplus2::radio

@@ -31,6 +31,11 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
             int32_t serial, int32_t cid,
             ::aidl::android::hardware::radio::data::DataRequestReason reason) override;
 
+    ::ndk::ScopedAStatus startHandover(int32_t serial, int32_t callId) override;
+    ::ndk::ScopedAStatus cancelHandover(int32_t serial, int32_t callId) override;
+    ::ndk::ScopedAStatus allocatePduSessionId(int32_t serial) override;
+    ::ndk::ScopedAStatus releasePduSessionId(int32_t serial, int32_t id) override;
+
   private:
     /*
      * One PDN per slot: each has its own WDS client (a client carries one
@@ -80,6 +85,7 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
     std::array<Slot, kSlots> mSlots;
     std::mutex mCallLock;
     std::map<int32_t, Call> mCalls; /* cid -> call */
+    uint16_t mPduSessionIds = 0;    /* bit n: id n+1 handed out */
 };
 
 }  // namespace oneplus2::radio
