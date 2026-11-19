@@ -223,15 +223,55 @@ Status RadioMessaging::reportSmsMemoryStatus(int32_t serial, bool available) {
     return ok();
 }
 
+/* WMS GET/SET SMSC ADDRESS (not in libqmi): {char type[3], u8 len, digits} */
+constexpr guint16 kWmsGetSmscAddress = 0x0034;
+constexpr guint16 kWmsSetSmscAddress = 0x0035;
+
 Status RadioMessaging::getSmscAddress(int32_t serial) {
     LOG_CALL;
-    respond()->getSmscAddressResponse(notSupported(serial), "");
+    mExec.post([this, serial] {
+        g_autoptr(GError) err = nullptr;
+        QmiMessage* resp = QmiModem::get().rawCommand(QMI_CLIENT(QmiModem::get().wms),
+                                                      kWmsGetSmscAddress, {}, &err);
+        guint16 len = 0;
+        const guint8* tlv = resp ? qmi_message_get_raw_tlv(resp, 0x01, &len) : nullptr;
+        if (!tlv || len < 4 || len < 4 + tlv[3]) {
+            LOG(WARNING) << "wms get smsc: " << (err ? err->message : "no address");
+            if (resp) qmi_message_unref(resp);
+            respond()->getSmscAddressResponse(errorResponse(serial, RadioError::NO_RESOURCES),
+                                              "");
+            return;
+        }
+        std::string type(reinterpret_cast<const char*>(tlv), 3);
+        std::string digits(reinterpret_cast<const char*>(tlv + 4), tlv[3]);
+        qmi_message_unref(resp);
+        /* Telephony encodes this itself: a plain number, "+" when international */
+        if (type == "145" && !digits.empty() && digits[0] != '+') digits.insert(0, "+");
+        respond()->getSmscAddressResponse(noError(serial), digits);
+    });
     return ok();
 }
 
-Status RadioMessaging::setSmscAddress(int32_t serial, const std::string&) {
+Status RadioMessaging::setSmscAddress(int32_t serial, const std::string& smsc) {
     LOG_CALL;
-    respond()->setSmscAddressResponse(notSupported(serial));
+    mExec.post([this, serial, smsc] {
+        std::string digits;
+        for (char c : smsc) {
+            if (c == ',') break;
+            if ((c >= '0' && c <= '9') || c == '*' || c == '#') digits += c;
+        }
+        bool intl = smsc.find('+') != std::string::npos;
+        std::string type = intl ? "145" : "129";
+        g_autoptr(GError) err = nullptr;
+        QmiMessage* resp = QmiModem::get().rawCommand(
+                QMI_CLIENT(QmiModem::get().wms), kWmsSetSmscAddress,
+                {{0x01, {digits.begin(), digits.end()}}, {0x10, {type.begin(), type.end()}}},
+                &err);
+        if (!resp) LOG(WARNING) << "wms set smsc: " << (err ? err->message : "failed");
+        else qmi_message_unref(resp);
+        respond()->setSmscAddressResponse(resp ? noError(serial)
+                                               : errorResponse(serial, RadioError::INVALID_ARGUMENTS));
+    });
     return ok();
 }
 
