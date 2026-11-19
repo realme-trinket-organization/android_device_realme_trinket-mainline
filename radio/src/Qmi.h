@@ -15,6 +15,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -76,6 +77,15 @@ class QmiModem {
         });
     }
 
+    /*
+     * Every indication of a service on the QMUX port, raw, also those
+     * libqmi does not describe (handler runs on the GLib thread).
+     */
+    void onRawIndication(QmiService service, std::function<void(QmiMessage*)> handler) {
+        std::lock_guard lk(mRawLock);
+        mRawHandlers.emplace_back(service, std::move(handler));
+    }
+
     /* One more client of a service on the QMUX port (null on failure). */
     QmiClient* allocateExtra(QmiService service) { return allocate(service, false); }
 
@@ -87,6 +97,13 @@ class QmiModem {
     using RawTlvs = std::vector<std::pair<guint8, std::vector<uint8_t>>>;
     QmiMessage* rawCommand(QmiClient* client, guint16 messageId, const RawTlvs& tlvs,
                            GError** error, guint timeoutSec = 10);
+
+    /*
+     * The same for a service libqmi has no client class for (CAT): a CID
+     * from CTL, allocated on first use and kept until the port closes.
+     */
+    QmiMessage* rawServiceCommand(QmiService service, guint16 messageId, const RawTlvs& tlvs,
+                                  GError** error, guint timeoutSec = 10);
 
     QmiClientDms* dms = nullptr;
     QmiClientNas* nas = nullptr;
@@ -115,6 +132,12 @@ class QmiModem {
     QrtrBus* mBus = nullptr;
     QmiDevice* mQrtrDevice = nullptr; /* DPM */
     QmiDevice* mDevice = nullptr;     /* QMUX on /dev/wwan0qmi0 */
+    QmiMessage* sendRaw(QmiMessage* req, GError** error, guint timeoutSec);
+    std::mutex mRawLock;
+    std::map<QmiService, guint8> mRawCids;
+    std::vector<std::pair<QmiService, std::function<void(QmiMessage*)>>> mRawHandlers;
+    void dispatchRawIndication(QmiMessage* message);
+    guint16 mRawTransaction = 0;
     std::atomic<bool> mReady = false;
     std::mutex mReadyLock;
     std::vector<std::function<void()>> mReadyCallbacks;

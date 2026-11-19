@@ -215,7 +215,76 @@ QmiMessage* QmiModem::rawCommand(QmiClient* client, guint16 messageId, const Raw
             return nullptr;
         }
     }
+    return sendRaw(req, error, timeoutSec);
+}
+
+QmiMessage* QmiModem::rawServiceCommand(QmiService service, guint16 messageId,
+                                        const RawTlvs& tlvs, GError** error, guint timeoutSec) {
     QmiDevice* device = mDevice;
+    if (!device) {
+        g_set_error(error, QMI_CORE_ERROR, QMI_CORE_ERROR_WRONG_STATE, "no QMI port");
+        return nullptr;
+    }
+    guint8 cid = 0;
+    guint16 transaction = 0;
+    {
+        std::lock_guard lk(mRawLock);
+        if (auto it = mRawCids.find(service); it != mRawCids.end()) cid = it->second;
+        if (++mRawTransaction == 0) mRawTransaction = 1;
+        transaction = mRawTransaction;
+    }
+    if (!cid) {
+        /* CTL ALLOCATE CID: TLV 0x01 service; response TLV 0x01 {service, cid} */
+        constexpr guint16 kCtlAllocateCid = 0x0022;
+        QmiMessage* req = qmi_message_new(QMI_SERVICE_CTL, 0, 0, kCtlAllocateCid);
+        const guint8 svc = static_cast<guint8>(service);
+        if (!qmi_message_add_raw_tlv(req, 0x01, &svc, 1, error)) {
+            qmi_message_unref(req);
+            return nullptr;
+        }
+        QmiMessage* resp = sendRaw(req, error, 10);
+        if (!resp) return nullptr;
+        guint16 len = 0;
+        const guint8* info = qmi_message_get_raw_tlv(resp, 0x01, &len);
+        if (info && len >= 2 && info[0] == svc) cid = info[1];
+        qmi_message_unref(resp);
+        if (!cid) {
+            g_set_error(error, QMI_CORE_ERROR, QMI_CORE_ERROR_FAILED, "no CID for service");
+            return nullptr;
+        }
+        LOG(INFO) << "raw QMI client for service " << qmi_service_get_string(service) << ": cid "
+                  << int(cid);
+        std::lock_guard lk(mRawLock);
+        mRawCids[service] = cid;
+    }
+    QmiMessage* req = qmi_message_new(service, cid, transaction, messageId);
+    for (const auto& [type, data] : tlvs) {
+        if (!qmi_message_add_raw_tlv(req, type, data.data(), data.size(), error)) {
+            qmi_message_unref(req);
+            return nullptr;
+        }
+    }
+    return sendRaw(req, error, timeoutSec);
+}
+
+void QmiModem::dispatchRawIndication(QmiMessage* message) {
+    QmiService service = qmi_message_get_service(message);
+    std::vector<std::function<void(QmiMessage*)>> handlers;
+    {
+        std::lock_guard lk(mRawLock);
+        for (const auto& [s, h] : mRawHandlers)
+            if (s == service) handlers.push_back(h);
+    }
+    for (auto& h : handlers) h(message);
+}
+
+QmiMessage* QmiModem::sendRaw(QmiMessage* req, GError** error, guint timeoutSec) {
+    QmiDevice* device = mDevice;
+    if (!device) {
+        qmi_message_unref(req);
+        g_set_error(error, QMI_CORE_ERROR, QMI_CORE_ERROR_WRONG_STATE, "no QMI port");
+        return nullptr;
+    }
     GAsyncResult* res = call(
             [&](GAsyncReadyCallback cb, gpointer ud) {
                 qmi_device_command_full(device, req, nullptr, timeoutSec, nullptr, cb, ud);
@@ -421,6 +490,14 @@ qmux:
             return false;
         }
         mDevice = device;
+        runOnLoop([this, device] {
+            g_signal_connect(device, QMI_DEVICE_SIGNAL_INDICATION,
+                             G_CALLBACK(+[](QmiDevice*, GByteArray* message, gpointer self) {
+                                 static_cast<QmiModem*>(self)->dispatchRawIndication(
+                                         reinterpret_cast<QmiMessage*>(message));
+                             }),
+                             this);
+        });
         /*
          * The port goes away when the modem stops or restarts. Start over
          * from scratch (init restarts the service): the DPM port has to be
@@ -465,6 +542,10 @@ void QmiModem::closeQmux() {
         }
         if (device) qmi_device_close_async(device, 5, nullptr, nullptr, nullptr);
     });
+    {
+        std::lock_guard lk(mRawLock);
+        mRawCids.clear();
+    }
     g_clear_object(&mDevice);
 }
 

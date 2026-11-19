@@ -336,17 +336,64 @@ static bool sendApdu(const std::vector<uint8_t>& apdu, std::vector<uint8_t>* res
 }
 
 /*
- * ENVELOPE (TS 31.111), e.g. call control by USIM for an IMS call: sent to the
- * card as an APDU, with GET RESPONSE when the card has data waiting.
+ * ENVELOPE (TS 31.111), e.g. call control by USIM for an IMS call. The
+ * modem's toolkit layer passes it to the card (CAT SEND ENVELOPE, raw), the
+ * way Qualcomm's own RIL does; the modem refuses ENVELOPE APDUs from the AP.
  */
+static bool sendEnvelopeCat(const std::vector<uint8_t>& data, aidl::IccIoResult* r) {
+    constexpr guint16 kCatSendEnvelope = 0x0022;
+    constexpr uint16_t kEnvelopeUnknown = 0x05; /* what qcril sends for every type */
+    if (data.size() > 258) return false;
+    std::vector<uint8_t> env{kEnvelopeUnknown & 0xff, kEnvelopeUnknown >> 8,
+                             static_cast<uint8_t>(data.size()),
+                             static_cast<uint8_t>(data.size() >> 8)};
+    env.insert(env.end(), data.begin(), data.end());
+    g_autoptr(GError) err = nullptr;
+    QmiMessage* resp = QmiModem::get().rawServiceCommand(QMI_SERVICE_CAT2, kCatSendEnvelope,
+                                                         {{0x01, env}, {0x10, {0x01}}}, &err);
+    if (!resp) {
+        LOG(WARNING) << "cat send envelope: " << (err ? err->message : "failed");
+        return false;
+    }
+    qmi_message_foreach_raw_tlv(
+            resp,
+            [](guint8 type, const guint8* value, gsize length, gpointer) {
+                LOG(DEBUG) << "cat envelope TLV 0x" << std::hex << int(type) << std::dec << " ("
+                           << length << "): " << bytesToHex(value, length);
+            },
+            nullptr);
+    guint16 len = 0;
+    const guint8* sw = qmi_message_get_raw_tlv(resp, 0x10, &len);
+    bool ok = sw && len >= 3 && len >= 3 + sw[2];
+    if (ok) {
+        r->sw1 = sw[0];
+        r->sw2 = sw[1];
+        r->simResponse = bytesToHex(sw + 3, sw[2]);
+    } else {
+        LOG(WARNING) << "cat send envelope: no card response";
+    }
+    qmi_message_unref(resp);
+    return ok;
+}
+
 ScopedAStatus RadioSim::sendEnvelopeWithStatus(int32_t serial, const std::string& contents) {
     LOG_CALL;
     mExec.post([this, serial, contents] {
         auto data = hexToBytes(contents);
+        aidl::IccIoResult r{.sw1 = 0x6F, .sw2 = 0x00, .simResponse = ""};
+        if (sendEnvelopeCat(data, &r)) {
+            LOG(INFO) << "envelope via CAT: sw " << std::hex << int(r.sw1) << " " << int(r.sw2)
+                      << std::dec << ", " << r.simResponse.size() / 2 << " bytes";
+            /* 90/91/9E/9F: the card answered (its verdict is in the data) */
+            if (r.sw1 == 0x90 || r.sw1 == 0x91 || r.sw1 == 0x9E || r.sw1 == 0x9F) {
+                respond()->sendEnvelopeWithStatusResponse(noError(serial), r);
+                return;
+            }
+            r = {.sw1 = 0x6F, .sw2 = 0x00, .simResponse = ""};
+        }
         std::vector<uint8_t> apdu{0x80, 0xC2, 0x00, 0x00, static_cast<uint8_t>(data.size())};
         apdu.insert(apdu.end(), data.begin(), data.end());
         std::vector<uint8_t> resp;
-        aidl::IccIoResult r{.sw1 = 0x6F, .sw2 = 0x00, .simResponse = ""};
         bool sent = data.size() <= 255 && sendApdu(apdu, &resp);
         if (sent && (resp[resp.size() - 2] == 0x61 || resp[resp.size() - 2] == 0x9F)) {
             std::vector<uint8_t> get{0x80, 0xC0, 0x00, 0x00, resp[resp.size() - 1]};
@@ -358,8 +405,8 @@ ScopedAStatus RadioSim::sendEnvelopeWithStatus(int32_t serial, const std::string
             r.simResponse = bytesToHex(resp.data(), resp.size() - 2);
         } else {
             /*
-             * The modem refuses ENVELOPE APDUs from the AP. Answer as a card
-             * without call control would: 90 00, no data ("allowed, not
+             * Neither path reached the card. Answer as a card without
+             * call control would: 90 00, no data ("allowed, not
              * modified"), so that IMS calls are not refused outright.
              */
             r = {.sw1 = 0x90, .sw2 = 0x00, .simResponse = ""};
