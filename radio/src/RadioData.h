@@ -32,19 +32,15 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
             ::aidl::android::hardware::radio::data::DataRequestReason reason) override;
 
   private:
-    void doSetup(int32_t serial, ::aidl::android::hardware::radio::data::DataProfileInfo profile);
-    bool prepareDataPath();
-    bool startNetwork(const ::aidl::android::hardware::radio::data::DataProfileInfo& profile,
-                      QmiWdsIpFamily family,
-                      guint32* handle);
-    int mLastEndVerbose = 0;
-    void dropCall(int32_t cid, bool notify);
-
-    SerialExecutor mExec{"qmiril-data"};
-    bool mDataPathReady = false;
-    std::mutex mCallLock;
-    std::map<int32_t, guint32> mHandles; /* cid -> WDS packet data handle */
-    std::map<int32_t, bool> mV6;         /* cid -> IPv6 call */
+    /*
+     * One PDN per slot: each has its own WDS client (a client carries one
+     * call) bound to its own QMAP mux id and rmnet link.
+     */
+    static constexpr int kSlots = 4;
+    struct Slot {
+        QmiClientWds* wds = nullptr;
+        bool bound = false;
+    };
     struct IfAddr {
         std::string ifname;
         uint32_t ip = 0;
@@ -52,7 +48,32 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
         bool v6 = false;
         std::array<uint8_t, 16> ip6{};
     };
-    std::map<int32_t, IfAddr> mAddrs; /* cid -> address configured on the link */
+    struct Call {
+        int slot = 0;
+        guint32 handle = 0;
+        bool v6 = false;
+        IfAddr addr;
+    };
+
+    void doSetup(int32_t serial, ::aidl::android::hardware::radio::data::DataProfileInfo profile);
+    bool prepareDataPath();
+    QmiClientWds* slotClient(int slot);
+    bool bindSlot(int slot);
+    int muxId(int slot) const;
+    std::string slotIfname(int slot) const;
+    void watchSlot(int slot);
+    int imsProfileIndex(const ::aidl::android::hardware::radio::data::DataProfileInfo& profile);
+    std::vector<std::string> pcscfAddresses(QmiClientWds* wds);
+    bool startNetwork(int slot, const ::aidl::android::hardware::radio::data::DataProfileInfo& profile,
+                      QmiWdsIpFamily family, int profileIndex, guint32* handle);
+    int mLastEndVerbose = 0;
+    void dropCall(int32_t cid, bool notify);
+
+    SerialExecutor mExec{"qmiril-data"};
+    bool mDataPathReady = false;
+    std::array<Slot, kSlots> mSlots;
+    std::mutex mCallLock;
+    std::map<int32_t, Call> mCalls; /* cid -> call */
 };
 
 }  // namespace oneplus2::radio

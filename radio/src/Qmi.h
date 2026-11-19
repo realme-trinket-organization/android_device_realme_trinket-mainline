@@ -76,6 +76,18 @@ class QmiModem {
         });
     }
 
+    /* One more client of a service on the QMUX port (null on failure). */
+    QmiClient* allocateExtra(QmiService service) { return allocate(service, false); }
+
+    /*
+     * Request with raw TLVs, for messages libqmi does not describe. Returns
+     * the response (caller unrefs) or null with *error set, also for a QMI
+     * error result.
+     */
+    using RawTlvs = std::vector<std::pair<guint8, std::vector<uint8_t>>>;
+    QmiMessage* rawCommand(QmiClient* client, guint16 messageId, const RawTlvs& tlvs,
+                           GError** error, guint timeoutSec = 10);
+
     QmiClientDms* dms = nullptr;
     QmiClientNas* nas = nullptr;
     QmiClientUim* uim = nullptr;
@@ -157,6 +169,8 @@ std::vector<uint8_t> hexToBytes(const std::string& hex);
 GArray* hexToGArray(const std::string& hex);
 std::string ipv4ToString(uint32_t addr);
 std::string ipv6ToString(GArray* addr);
+std::string base64Encode(const uint8_t* data, size_t len);
+std::vector<uint8_t> base64Decode(const std::string& text);
 /* "3F007FFF" -> QMI UIM path (each 16-bit element little endian) */
 GArray* simPathToGArray(const std::string& path);
 

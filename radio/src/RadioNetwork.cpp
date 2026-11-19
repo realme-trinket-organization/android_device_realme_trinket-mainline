@@ -124,6 +124,14 @@ RadioNetwork::Serving RadioNetwork::queryServing() {
         s.lac = lac;
     if (qmi_message_nas_get_serving_system_output_get_lte_tac(out.get(), &tac, nullptr))
         s.tac = tac;
+    if (s.rat == QMI_NAS_RADIO_INTERFACE_LTE) {
+        g_clear_error(&err);
+        auto info = QMI_SYNC(nas, get_system_info, QmiModem::get().nas, nullptr, &err);
+        gboolean vops = FALSE;
+        if (info && qmi_message_nas_get_system_info_output_get_ims_voice_support(info.get(), &vops,
+                                                                                 nullptr))
+            s.imsVoice = vops;
+    }
     return s;
 }
 
@@ -180,7 +188,10 @@ aidl::RegStateResult RadioNetwork::toRegState(const Serving& s, bool data) {
             r.accessTechnologySpecificInfo =
                     aidl::AccessTechnologySpecificInfo::make<
                             aidl::AccessTechnologySpecificInfo::eutranInfo>(
-                            aidl::EutranRegistrationInfo{});
+                            aidl::EutranRegistrationInfo{
+                                    .lteVopsInfo = {.isVopsSupported = s.imsVoice,
+                                                    .isEmcBearerSupported = false},
+                            });
             break;
         case QMI_NAS_RADIO_INTERFACE_UMTS:
             r.cellIdentity =

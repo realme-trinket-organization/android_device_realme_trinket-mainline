@@ -37,6 +37,7 @@ class RadioNetwork : public ::android::hardware::radio::minimal::RadioNetwork {
         std::string mcc, mnc, name;
         uint32_t cid = 0;
         uint16_t lac = 0, tac = 0;
+        bool imsVoice = false; /* LTE: IMS voice over PS supported (VoPS) */
     };
     Serving queryServing();
     ::aidl::android::hardware::radio::network::RegStateResult toRegState(const Serving& s,

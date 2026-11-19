@@ -30,6 +30,11 @@ class RadioSim : public ::android::hardware::radio::minimal::RadioSim {
     ::ndk::ScopedAStatus supplyIccPukForApp(int32_t serial, const std::string& puk,
                                             const std::string& pin,
                                             const std::string& aid) override;
+    ::ndk::ScopedAStatus requestIccSimAuthentication(int32_t serial, int32_t authContext,
+                                                     const std::string& authData,
+                                                     const std::string& aid) override;
+    ::ndk::ScopedAStatus sendEnvelopeWithStatus(int32_t serial,
+                                                const std::string& contents) override;
     ::ndk::ScopedAStatus getFacilityLockForApp(int32_t serial, const std::string& facility,
                                                const std::string& password, int32_t serviceClass,
                                                const std::string& appId) override;

@@ -201,6 +201,52 @@ QmiClient* QmiModem::allocate(QmiService service, bool required) {
     return allocateOn(mDevice, service, required);
 }
 
+QmiMessage* QmiModem::rawCommand(QmiClient* client, guint16 messageId, const RawTlvs& tlvs,
+                                 GError** error, guint timeoutSec) {
+    if (!client || !mDevice) {
+        g_set_error(error, QMI_CORE_ERROR, QMI_CORE_ERROR_WRONG_STATE, "client not allocated");
+        return nullptr;
+    }
+    QmiMessage* req = qmi_message_new(qmi_client_get_service(client), qmi_client_get_cid(client),
+                                      qmi_client_get_next_transaction_id(client), messageId);
+    for (const auto& [type, data] : tlvs) {
+        if (!qmi_message_add_raw_tlv(req, type, data.data(), data.size(), error)) {
+            qmi_message_unref(req);
+            return nullptr;
+        }
+    }
+    QmiDevice* device = mDevice;
+    GAsyncResult* res = call(
+            [&](GAsyncReadyCallback cb, gpointer ud) {
+                qmi_device_command_full(device, req, nullptr, timeoutSec, nullptr, cb, ud);
+            },
+            (timeoutSec + 5) * 1000);
+    qmi_message_unref(req);
+    if (!res) {
+        g_set_error(error, QMI_CORE_ERROR, QMI_CORE_ERROR_TIMEOUT, "request timed out");
+        return nullptr;
+    }
+    QmiMessage* resp = qmi_device_command_full_finish(device, res, error);
+    g_object_unref(res);
+    if (!resp) return nullptr;
+    /* Result TLV: 16-bit result, 16-bit QMI error */
+    guint16 len = 0;
+    const guint8* result = qmi_message_get_raw_tlv(resp, 0x02, &len);
+    if (!result || len < 4) {
+        g_set_error(error, QMI_CORE_ERROR, QMI_CORE_ERROR_INVALID_MESSAGE, "no result TLV");
+        qmi_message_unref(resp);
+        return nullptr;
+    }
+    if (result[0] | result[1] << 8) {
+        guint16 code = result[2] | result[3] << 8;
+        g_set_error(error, QMI_PROTOCOL_ERROR, code, "QMI protocol error (%u): '%s'", code,
+                    qmi_protocol_error_get_string(static_cast<QmiProtocolError>(code)));
+        qmi_message_unref(resp);
+        return nullptr;
+    }
+    return resp;
+}
+
 bool QmiModem::openQmuxPort() {
     g_autoptr(GError) err = nullptr;
     auto* in = qmi_message_dpm_open_port_input_new();
@@ -423,6 +469,39 @@ void QmiModem::closeQmux() {
 }
 
 /* ---------------- helpers ---------------- */
+
+static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string base64Encode(const uint8_t* data, size_t len) {
+    std::string out;
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = data[i] << 16;
+        if (i + 1 < len) v |= data[i + 1] << 8;
+        if (i + 2 < len) v |= data[i + 2];
+        out += kB64[(v >> 18) & 63];
+        out += kB64[(v >> 12) & 63];
+        out += i + 1 < len ? kB64[(v >> 6) & 63] : '=';
+        out += i + 2 < len ? kB64[v & 63] : '=';
+    }
+    return out;
+}
+
+std::vector<uint8_t> base64Decode(const std::string& text) {
+    std::vector<uint8_t> out;
+    uint32_t v = 0;
+    int bits = 0;
+    for (char c : text) {
+        const char* p = c ? strchr(kB64, c) : nullptr;
+        if (!p) continue; /* padding, whitespace */
+        v = (v << 6) | static_cast<uint32_t>(p - kB64);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back((v >> bits) & 0xff);
+        }
+    }
+    return out;
+}
 
 std::string bytesToHex(const uint8_t* data, size_t len) {
     static const char* digits = "0123456789ABCDEF";

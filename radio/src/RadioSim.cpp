@@ -9,6 +9,7 @@
 
 #include <strings.h>
 
+#include <algorithm>
 #include <ios>
 #include <string>
 
@@ -311,6 +312,133 @@ static void sessionFor(const std::string& aid, QmiUimSessionType* type, GArray**
 
 static aidl::IccIoResult ioError(guint8 sw1 = 0x6A, guint8 sw2 = 0x82) {
     return {.sw1 = sw1, .sw2 = sw2, .simResponse = ""};
+}
+
+/* One APDU on the card's basic channel; the response ends with SW1 SW2. */
+static bool sendApdu(const std::vector<uint8_t>& apdu, std::vector<uint8_t>* resp) {
+    auto& m = QmiModem::get();
+    g_autoptr(GError) err = nullptr;
+    g_autoptr(GArray) arr = g_array_sized_new(FALSE, FALSE, 1, apdu.size());
+    g_array_append_vals(arr, apdu.data(), apdu.size());
+    auto* in = qmi_message_uim_send_apdu_input_new();
+    qmi_message_uim_send_apdu_input_set_slot(in, 1, nullptr);
+    qmi_message_uim_send_apdu_input_set_apdu(in, arr, nullptr);
+    auto out = QMI_SYNC(uim, send_apdu, m.uim, in, &err);
+    qmi_message_uim_send_apdu_input_unref(in);
+    GArray* r = nullptr;
+    if (!out || !qmi_message_uim_send_apdu_output_get_apdu_response(out.get(), &r, nullptr) ||
+        !r || r->len < 2) {
+        LOG(WARNING) << "send apdu: " << (err ? err->message : "no response");
+        return false;
+    }
+    resp->assign(reinterpret_cast<uint8_t*>(r->data), reinterpret_cast<uint8_t*>(r->data) + r->len);
+    return true;
+}
+
+/*
+ * ENVELOPE (TS 31.111), e.g. call control by USIM for an IMS call: sent to the
+ * card as an APDU, with GET RESPONSE when the card has data waiting.
+ */
+ScopedAStatus RadioSim::sendEnvelopeWithStatus(int32_t serial, const std::string& contents) {
+    LOG_CALL;
+    mExec.post([this, serial, contents] {
+        auto data = hexToBytes(contents);
+        std::vector<uint8_t> apdu{0x80, 0xC2, 0x00, 0x00, static_cast<uint8_t>(data.size())};
+        apdu.insert(apdu.end(), data.begin(), data.end());
+        std::vector<uint8_t> resp;
+        aidl::IccIoResult r{.sw1 = 0x6F, .sw2 = 0x00, .simResponse = ""};
+        bool sent = data.size() <= 255 && sendApdu(apdu, &resp);
+        if (sent && (resp[resp.size() - 2] == 0x61 || resp[resp.size() - 2] == 0x9F)) {
+            std::vector<uint8_t> get{0x80, 0xC0, 0x00, 0x00, resp[resp.size() - 1]};
+            sent = sendApdu(get, &resp);
+        }
+        if (sent) {
+            r.sw1 = resp[resp.size() - 2];
+            r.sw2 = resp[resp.size() - 1];
+            r.simResponse = bytesToHex(resp.data(), resp.size() - 2);
+        } else {
+            /*
+             * The modem refuses ENVELOPE APDUs from the AP. Answer as a card
+             * without call control would: 90 00, no data ("allowed, not
+             * modified"), so that IMS calls are not refused outright.
+             */
+            r = {.sw1 = 0x90, .sw2 = 0x00, .simResponse = ""};
+            sent = true;
+            LOG(WARNING) << "envelope not delivered to the card, answering 90 00";
+        }
+        LOG(INFO) << "envelope: " << (sent ? "sw " : "failed") << std::hex << int(r.sw1) << " "
+                  << int(r.sw2) << std::dec << ", " << r.simResponse.size() / 2 << " bytes";
+        respond()->sendEnvelopeWithStatusResponse(
+                sent ? noError(serial) : errorResponse(serial, RadioError::GENERIC_FAILURE), r);
+    });
+    return ok();
+}
+
+/*
+ * UIM AUTHENTICATE (0x0034), which libqmi does not describe. The context
+ * values are those of the QMI UIM service: GSM security, 3G (USIM AKA) and
+ * IMS AKA (ISIM).
+ */
+constexpr guint16 kUimAuthenticate = 0x0034;
+constexpr guint8 kAuthContextGsm = 0x02;
+constexpr guint8 kAuthContext3g = 0x03;
+constexpr guint8 kAuthContextImsAka = 0x0B;
+/* P2 of the AUTHENTICATE command (3GPP TS 31.102 7.1.2): GSM or 3G context */
+constexpr int32_t kAuthTypeEapSim = 0x80;
+constexpr int32_t kAuthTypeEapAka = 0x81;
+
+ScopedAStatus RadioSim::requestIccSimAuthentication(int32_t serial, int32_t authContext,
+                                          const std::string& authData, const std::string& aid) {
+    LOG_CALL << authContext << " " << aid;
+    mExec.post([this, serial, authContext, authData, aid] {
+        QmiUimSessionType st;
+        g_autoptr(GArray) aidArr = nullptr;
+        sessionFor(aid, &st, &aidArr);
+        if (st == QMI_UIM_SESSION_TYPE_CARD_SLOT_1) st = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+        const bool isim = st == QMI_UIM_SESSION_TYPE_NONPROVISIONING_SLOT_1;
+        guint8 context = authContext == kAuthTypeEapSim ? kAuthContextGsm
+                         : isim                         ? kAuthContextImsAka
+                                                        : kAuthContext3g;
+        auto data = base64Decode(authData);
+        if (authContext != kAuthTypeEapSim && authContext != kAuthTypeEapAka) {
+            LOG(WARNING) << "sim authentication: unknown context " << authContext;
+        }
+
+        std::vector<uint8_t> session{static_cast<uint8_t>(st), static_cast<uint8_t>(aidArr->len)};
+        for (guint i = 0; i < aidArr->len; i++) session.push_back(g_array_index(aidArr, guint8, i));
+        std::vector<uint8_t> auth{context, static_cast<uint8_t>(data.size() & 0xff),
+                                  static_cast<uint8_t>(data.size() >> 8)};
+        auth.insert(auth.end(), data.begin(), data.end());
+
+        g_autoptr(GError) err = nullptr;
+        QmiMessage* resp = QmiModem::get().rawCommand(QMI_CLIENT(QmiModem::get().uim),
+                                                      kUimAuthenticate,
+                                                      {{0x01, session}, {0x02, auth}}, &err);
+        aidl::IccIoResult r{.sw1 = 0x6F, .sw2 = 0x00, .simResponse = ""};
+        if (resp) {
+            guint16 len = 0;
+            const guint8* card = qmi_message_get_raw_tlv(resp, 0x10, &len);
+            if (card && len >= 2) {
+                r.sw1 = card[0];
+                r.sw2 = card[1];
+            } else {
+                r.sw1 = 0x90;
+                r.sw2 = 0x00;
+            }
+            const guint8* content = qmi_message_get_raw_tlv(resp, 0x11, &len);
+            if (content && len >= 2) {
+                size_t n = std::min<size_t>(content[0] | (content[1] << 8), len - 2);
+                r.simResponse = base64Encode(content + 2, n);
+            }
+            qmi_message_unref(resp);
+        }
+        LOG(INFO) << "uim authenticate context " << int(context) << (isim ? " (ISIM)" : "")
+                  << ": " << (resp ? "ok" : (err ? err->message : "failed")) << " sw " << std::hex
+                  << int(r.sw1) << int(r.sw2);
+        respond()->requestIccSimAuthenticationResponse(
+                resp ? noError(serial) : errorResponse(serial, RadioError::GENERIC_FAILURE), r);
+    });
+    return ok();
 }
 
 aidl::IccIoResult RadioSim::doIccIo(const aidl::IccIo& io) {

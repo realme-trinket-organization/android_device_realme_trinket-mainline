@@ -24,12 +24,14 @@
 #include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <chrono>
 
 #include <aidl/android/hardware/radio/RadioConst.h>
+#include <aidl/android/hardware/radio/data/ApnTypes.h>
 #include <android-base/properties.h>
 #include <android-base/unique_fd.h>
 #include <libminradio/debug.h>
@@ -234,15 +236,31 @@ static bool createRmnet(const std::string& parent, const std::string& name, uint
 
 /* ---------------- QMI data path ---------------- */
 
-void RadioData::setupIndications() {
-    auto& m = QmiModem::get();
-    if (!m.wds) {
-        LOG(ERROR) << "no WDS client, mobile data unavailable";
-        return;
+int RadioData::muxId(int slot) const {
+    return propInt("mux_id", 1) + slot;
+}
+
+std::string RadioData::slotIfname(int slot) const {
+    if (slot == 0) return prop("ifname", "rmnet_data0");
+    return "rmnet_data" + std::to_string(slot);
+}
+
+/* The first slot uses the shared WDS client, the others get their own. */
+QmiClientWds* RadioData::slotClient(int slot) {
+    auto& s = mSlots[slot];
+    if (slot == 0) s.wds = QmiModem::get().wds;
+    if (!s.wds) {
+        s.wds = QMI_CLIENT_WDS(QmiModem::get().allocateExtra(QMI_SERVICE_WDS));
+        if (s.wds) watchSlot(slot);
     }
+    return s.wds;
+}
+
+void RadioData::watchSlot(int slot) {
+    auto& m = QmiModem::get();
     m.onIndication<QmiIndicationWdsPacketServiceStatusOutput>(
-            QMI_CLIENT(m.wds), "packet-service-status",
-            [this](QmiIndicationWdsPacketServiceStatusOutput* o) {
+            QMI_CLIENT(mSlots[slot].wds), "packet-service-status",
+            [this, slot](QmiIndicationWdsPacketServiceStatusOutput* o) {
                 QmiWdsConnectionStatus status;
                 gboolean reconfig;
                 if (!qmi_indication_wds_packet_service_status_output_get_connection_status(
@@ -256,25 +274,34 @@ void RadioData::setupIndications() {
                 QmiWdsIpFamily family = QMI_WDS_IP_FAMILY_UNSPECIFIED;
                 qmi_indication_wds_packet_service_status_output_get_ip_family(o, &family,
                                                                               nullptr);
-                LOG(INFO) << "packet service status " << status << " family " << family;
-                if (status == QMI_WDS_CONNECTION_STATUS_DISCONNECTED) {
-                    mExec.post([this, family] {
-                        std::vector<int32_t> cids;
-                        {
-                            std::lock_guard lk(mCallLock);
-                            for (auto& [cid, h] : mHandles) {
-                                bool v6 = mV6.count(cid) && mV6[cid];
-                                if (family == QMI_WDS_IP_FAMILY_IPV4 && v6) continue;
-                                if (family == QMI_WDS_IP_FAMILY_IPV6 && !v6) continue;
-                                cids.push_back(cid);
-                            }
+                LOG(INFO) << "packet service status " << status << " family " << family
+                          << " slot " << slot;
+                if (status != QMI_WDS_CONNECTION_STATUS_DISCONNECTED) return;
+                mExec.post([this, family, slot] {
+                    std::vector<int32_t> cids;
+                    {
+                        std::lock_guard lk(mCallLock);
+                        for (auto& [cid, c] : mCalls) {
+                            if (c.slot != slot) continue;
+                            if (family == QMI_WDS_IP_FAMILY_IPV4 && c.v6) continue;
+                            if (family == QMI_WDS_IP_FAMILY_IPV6 && !c.v6) continue;
+                            cids.push_back(cid);
                         }
-                        for (int32_t cid : cids) dropCall(cid, false);
-                        indicate()->dataCallListChanged(RadioIndicationType::UNSOLICITED,
-                                                        getDataCallListBase());
-                    });
-                }
+                    }
+                    for (int32_t cid : cids) dropCall(cid, false);
+                    indicate()->dataCallListChanged(RadioIndicationType::UNSOLICITED,
+                                                    getDataCallListBase());
+                });
             });
+}
+
+void RadioData::setupIndications() {
+    if (!QmiModem::get().wds) {
+        LOG(ERROR) << "no WDS client, mobile data unavailable";
+        return;
+    }
+    mSlots[0].wds = QmiModem::get().wds;
+    watchSlot(0);
 }
 
 bool RadioData::prepareDataPath() {
@@ -357,28 +384,34 @@ bool RadioData::prepareDataPath() {
                       << int(qos) << " (ep iface " << epIface << ")";
         }
     }
-
-    /* WDS: bind our client to the mux channel */
-    if (qmap) {
-        g_autoptr(GError) err = nullptr;
-        auto* in = qmi_message_wds_bind_mux_data_port_input_new();
-        qmi_message_wds_bind_mux_data_port_input_set_endpoint_info(
-                in, QMI_DATA_ENDPOINT_TYPE_EMBEDDED, epIface, nullptr);
-        qmi_message_wds_bind_mux_data_port_input_set_mux_id(in, propInt("mux_id", 1), nullptr);
-        /* The phone's own data call: only a tethering client is "tethered" */
-        int clientType = propInt("client_type", -1);
-        if (clientType >= 0)
-            qmi_message_wds_bind_mux_data_port_input_set_client_type(
-                    in, static_cast<QmiWdsClientType>(clientType), nullptr);
-        auto out = QMI_SYNC(wds, bind_mux_data_port, m.wds, in, &err);
-        qmi_message_wds_bind_mux_data_port_input_unref(in);
-        if (!out) {
-            LOG(ERROR) << "wds bind_mux_data_port: " << err->message;
-            return false;
-        }
-        LOG(INFO) << "wds bound to mux " << propInt("mux_id", 1) << " on ep iface " << epIface;
-    }
     mDataPathReady = true;
+    return true;
+}
+
+/* WDS: bind a slot's client to its mux channel */
+bool RadioData::bindSlot(int slot) {
+    if (mSlots[slot].bound || !propInt("qmap", 1)) return true;
+    QmiClientWds* wds = slotClient(slot);
+    if (!wds) return false;
+    const int epIface = propInt("ep_iface", 1);
+    g_autoptr(GError) err = nullptr;
+    auto* in = qmi_message_wds_bind_mux_data_port_input_new();
+    qmi_message_wds_bind_mux_data_port_input_set_endpoint_info(
+            in, QMI_DATA_ENDPOINT_TYPE_EMBEDDED, epIface, nullptr);
+    qmi_message_wds_bind_mux_data_port_input_set_mux_id(in, muxId(slot), nullptr);
+    /* The phone's own data call: only a tethering client is "tethered" */
+    int clientType = propInt("client_type", -1);
+    if (clientType >= 0)
+        qmi_message_wds_bind_mux_data_port_input_set_client_type(
+                in, static_cast<QmiWdsClientType>(clientType), nullptr);
+    auto out = QMI_SYNC(wds, bind_mux_data_port, wds, in, &err);
+    qmi_message_wds_bind_mux_data_port_input_unref(in);
+    if (!out) {
+        LOG(ERROR) << "wds bind_mux_data_port (mux " << muxId(slot) << "): " << err->message;
+        return false;
+    }
+    LOG(INFO) << "wds bound to mux " << muxId(slot) << " on ep iface " << epIface;
+    mSlots[slot].bound = true;
     return true;
 }
 
@@ -386,19 +419,130 @@ static int prefixFromMask(uint32_t mask) {
     return mask ? __builtin_popcount(mask) : 32;
 }
 
-bool RadioData::startNetwork(const aidl::DataProfileInfo& profile, QmiWdsIpFamily family,
-                             guint32* handlep) {
+static QmiWdsPdpType pdpType(aidl::PdpProtocolType p) {
+    switch (p) {
+        case aidl::PdpProtocolType::IP:
+            return QMI_WDS_PDP_TYPE_IPV4;
+        case aidl::PdpProtocolType::IPV6:
+            return QMI_WDS_PDP_TYPE_IPV6;
+        default:
+            return QMI_WDS_PDP_TYPE_IPV4_OR_IPV6;
+    }
+}
+
+/*
+ * The IMS PDN has to ask the network for P-CSCF addresses (PCO) and carry the
+ * IM CN subsystem flag. Both are modem profile settings, not start network
+ * parameters, so the call is started from a 3GPP profile for its APN: an
+ * existing one, updated, or a new one.
+ */
+int RadioData::imsProfileIndex(const aidl::DataProfileInfo& profile) {
     auto& m = QmiModem::get();
+    g_autoptr(GError) err = nullptr;
+    int index = -1;
+    auto* lin = qmi_message_wds_get_profile_list_input_new();
+    qmi_message_wds_get_profile_list_input_set_profile_type(lin, QMI_WDS_PROFILE_TYPE_3GPP, nullptr);
+    auto list = QMI_SYNC(wds, get_profile_list, m.wds, lin, &err);
+    qmi_message_wds_get_profile_list_input_unref(lin);
+    GArray* profiles = nullptr;
+    if (list) qmi_message_wds_get_profile_list_output_get_profile_list(list.get(), &profiles, nullptr);
+    for (guint i = 0; profiles && i < profiles->len && index < 0; i++) {
+        auto& p = g_array_index(profiles, QmiMessageWdsGetProfileListOutputProfileListProfile, i);
+        g_clear_error(&err);
+        auto* sin = qmi_message_wds_get_profile_settings_input_new();
+        qmi_message_wds_get_profile_settings_input_set_profile_id(sin, QMI_WDS_PROFILE_TYPE_3GPP,
+                                                                  p.profile_index, nullptr);
+        auto s = QMI_SYNC(wds, get_profile_settings, m.wds, sin, &err);
+        qmi_message_wds_get_profile_settings_input_unref(sin);
+        const gchar* apn = nullptr;
+        if (s && qmi_message_wds_get_profile_settings_output_get_apn_name(s.get(), &apn, nullptr) &&
+            apn && strcasecmp(apn, profile.apn.c_str()) == 0)
+            index = p.profile_index;
+    }
+    g_clear_error(&err);
+    if (index >= 0) {
+        auto* in = qmi_message_wds_modify_profile_input_new();
+        qmi_message_wds_modify_profile_input_set_profile_identifier(in, QMI_WDS_PROFILE_TYPE_3GPP,
+                                                                    index, nullptr);
+        qmi_message_wds_modify_profile_input_set_pdp_type(in, pdpType(profile.protocol), nullptr);
+        qmi_message_wds_modify_profile_input_set_pcscf_address_using_pco(in, TRUE, nullptr);
+        qmi_message_wds_modify_profile_input_set_imcn_flag(in, TRUE, nullptr);
+        auto out = QMI_SYNC(wds, modify_profile, m.wds, in, &err);
+        qmi_message_wds_modify_profile_input_unref(in);
+        if (!out) LOG(WARNING) << "modify IMS profile " << index << ": " << err->message;
+    } else {
+        auto* in = qmi_message_wds_create_profile_input_new();
+        qmi_message_wds_create_profile_input_set_profile_type(in, QMI_WDS_PROFILE_TYPE_3GPP, nullptr);
+        qmi_message_wds_create_profile_input_set_apn_name(in, profile.apn.c_str(), nullptr);
+        qmi_message_wds_create_profile_input_set_pdp_type(in, pdpType(profile.protocol), nullptr);
+        qmi_message_wds_create_profile_input_set_pcscf_address_using_pco(in, TRUE, nullptr);
+        qmi_message_wds_create_profile_input_set_imcn_flag(in, TRUE, nullptr);
+        auto out = QMI_SYNC(wds, create_profile, m.wds, in, &err);
+        qmi_message_wds_create_profile_input_unref(in);
+        guint8 idx = 0;
+        if (out && qmi_message_wds_create_profile_output_get_profile_identifier(out.get(), nullptr,
+                                                                                &idx, nullptr))
+            index = idx;
+        else
+            LOG(ERROR) << "create IMS profile: " << (err ? err->message : "no index");
+    }
+    LOG(INFO) << "IMS profile for " << profile.apn << ": " << index;
+    return index;
+}
+
+/*
+ * P-CSCF addresses of a call: GET RUNTIME SETTINGS asked for the P-CSCF
+ * server lists directly, since libqmi only decodes the IPv4 one. TLV 0x23
+ * holds IPv4 addresses, 0x2E IPv6 ones (count byte, then the addresses).
+ */
+std::vector<std::string> RadioData::pcscfAddresses(QmiClientWds* wds) {
+    constexpr guint16 kGetRuntimeSettings = 0x002D;
+    constexpr uint32_t kPcscfServerList = 1u << 11;
+    std::vector<uint8_t> mask{kPcscfServerList & 0xff, (kPcscfServerList >> 8) & 0xff,
+                              (kPcscfServerList >> 16) & 0xff, kPcscfServerList >> 24};
+    g_autoptr(GError) err = nullptr;
+    QmiMessage* resp = QmiModem::get().rawCommand(QMI_CLIENT(wds), kGetRuntimeSettings,
+                                                  {{0x10, mask}}, &err);
+    std::vector<std::string> out;
+    if (!resp) {
+        LOG(WARNING) << "runtime settings (P-CSCF): " << (err ? err->message : "failed");
+        return out;
+    }
+    guint16 len = 0;
+    if (const guint8* v4 = qmi_message_get_raw_tlv(resp, 0x23, &len); v4 && len >= 1) {
+        for (int i = 0; i < v4[0] && 1 + (i + 1) * 4 <= len; i++) {
+            const guint8* a = v4 + 1 + i * 4;
+            /* little endian, like the other QMI IPv4 addresses */
+            out.push_back(ipv4ToString(a[0] | a[1] << 8 | a[2] << 16 | uint32_t(a[3]) << 24));
+        }
+    }
+    if (const guint8* v6 = qmi_message_get_raw_tlv(resp, 0x2E, &len); v6 && len >= 1) {
+        for (int i = 0; i < v6[0] && 1 + (i + 1) * 16 <= len; i++) {
+            char buf[INET6_ADDRSTRLEN];
+            if (inet_ntop(AF_INET6, v6 + 1 + i * 16, buf, sizeof(buf))) out.push_back(buf);
+        }
+    }
+    qmi_message_unref(resp);
+    return out;
+}
+
+bool RadioData::startNetwork(int slot, const aidl::DataProfileInfo& profile, QmiWdsIpFamily family,
+                             int profileIndex, guint32* handlep) {
+    auto& m = QmiModem::get();
+    QmiClientWds* wds = mSlots[slot].wds;
     g_autoptr(GError) err = nullptr;
     auto* fam = qmi_message_wds_set_ip_family_input_new();
     qmi_message_wds_set_ip_family_input_set_preference(fam, family, nullptr);
-    auto famOut = QMI_SYNC(wds, set_ip_family, m.wds, fam, &err);
+    auto famOut = QMI_SYNC(wds, set_ip_family, wds, fam, &err);
     qmi_message_wds_set_ip_family_input_unref(fam);
     if (!famOut) LOG(WARNING) << "wds set_ip_family: " << err->message;
     g_clear_error(&err);
 
     auto* in = qmi_message_wds_start_network_input_new();
-    qmi_message_wds_start_network_input_set_apn(in, profile.apn.c_str(), nullptr);
+    if (profileIndex >= 0)
+        qmi_message_wds_start_network_input_set_profile_index_3gpp(in, profileIndex, nullptr);
+    else
+        qmi_message_wds_start_network_input_set_apn(in, profile.apn.c_str(), nullptr);
     qmi_message_wds_start_network_input_set_ip_family_preference(in, family, nullptr);
     int auth = QMI_WDS_AUTHENTICATION_NONE;
     if (profile.authType == aidl::ApnAuthType::PAP_NO_CHAP ||
@@ -416,12 +560,12 @@ bool RadioData::startNetwork(const aidl::DataProfileInfo& profile, QmiWdsIpFamil
 
     GAsyncResult* res = m.call(
             [&](GAsyncReadyCallback cb, gpointer ud) {
-                qmi_client_wds_start_network(m.wds, in, 60, nullptr, cb, ud);
+                qmi_client_wds_start_network(wds, in, 60, nullptr, cb, ud);
             },
             70000);
     qmi_message_wds_start_network_input_unref(in);
     QmiMessageWdsStartNetworkOutput* out =
-            res ? qmi_client_wds_start_network_finish(m.wds, res, &err) : nullptr;
+            res ? qmi_client_wds_start_network_finish(wds, res, &err) : nullptr;
     if (res) g_object_unref(res);
     guint32 handle = 0;
     bool started = out && qmi_message_wds_start_network_output_get_result(out, &err) &&
@@ -429,7 +573,7 @@ bool RadioData::startNetwork(const aidl::DataProfileInfo& profile, QmiWdsIpFamil
                                                                                nullptr);
     if (!started) {
         QmiWdsCallEndReason reason = QMI_WDS_CALL_END_REASON_GENERIC_UNSPECIFIED;
-        QmiWdsVerboseCallEndReasonType vtype;
+        QmiWdsVerboseCallEndReasonType vtype = QmiWdsVerboseCallEndReasonType(0);
         gint16 vreason = 0;
         if (out) {
             qmi_message_wds_start_network_output_get_call_end_reason(out, &reason, nullptr);
@@ -438,7 +582,7 @@ bool RadioData::startNetwork(const aidl::DataProfileInfo& profile, QmiWdsIpFamil
             qmi_message_wds_start_network_output_unref(out);
         }
         LOG(ERROR) << "start_network: " << (err ? err->message : "timeout") << " (reason "
-                   << reason << ", verbose " << vreason << ")";
+                   << reason << ", verbose " << vtype << "/" << vreason << ")";
         mLastEndVerbose = vreason;
         return false;
     }
@@ -448,7 +592,6 @@ bool RadioData::startNetwork(const aidl::DataProfileInfo& profile, QmiWdsIpFamil
 }
 
 void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
-    auto& m = QmiModem::get();
     auto fail = [&](aidl::DataCallFailCause cause, const char* why) {
         LOG(ERROR) << "setupDataCall " << profile.apn << ": " << why;
         aidl::SetupDataCallResult r{};
@@ -458,8 +601,24 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
         r.active = aidl::SetupDataCallResult::DATA_CONNECTION_STATUS_INACTIVE;
         respond()->setupDataCallResponse(noError(serial), r);
     };
-    if (!m.wds) return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "no WDS");
+    if (!QmiModem::get().wds) return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "no WDS");
     if (!prepareDataPath()) return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "data path");
+
+    int slot = -1;
+    {
+        std::lock_guard lk(mCallLock);
+        for (int s = 0; s < kSlots && slot < 0; s++) {
+            bool used = false;
+            for (auto& [cid, c] : mCalls) used |= c.slot == s;
+            if (!used) slot = s;
+        }
+    }
+    if (slot < 0) return fail(aidl::DataCallFailCause::INSUFFICIENT_RESOURCES, "no free slot");
+    if (!bindSlot(slot)) return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "mux bind");
+    QmiClientWds* wds = mSlots[slot].wds;
+
+    const bool ims = profile.supportedApnTypesBitmap & static_cast<int32_t>(aidl::ApnTypes::IMS);
+    const int profileIndex = ims ? imsProfileIndex(profile) : -1;
 
     g_autoptr(GError) err = nullptr;
     /*
@@ -472,8 +631,10 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
     const bool canFallBack = profile.protocol == aidl::PdpProtocolType::IPV4V6;
     guint32 handle = 0;
     for (;;) {
-        if (startNetwork(profile, family, &handle)) break;
-        if (canFallBack && family == QMI_WDS_IP_FAMILY_IPV4 && mLastEndVerbose == 208) {
+        if (startNetwork(slot, profile, family, profileIndex, &handle)) break;
+        /* 208: the modem's "IPv4 call disallowed"; 51: ESM cause "PDN type IPv6 only allowed" */
+        if (canFallBack && family == QMI_WDS_IP_FAMILY_IPV4 &&
+            (mLastEndVerbose == 208 || mLastEndVerbose == 51)) {
             LOG(INFO) << "setupDataCall " << profile.apn << ": no IPv4, trying IPv6";
             family = QMI_WDS_IP_FAMILY_IPV6;
             continue;
@@ -481,8 +642,8 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
         return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "start_network");
     }
     const bool v6 = family == QMI_WDS_IP_FAMILY_IPV6;
-    LOG(INFO) << "start_network " << profile.apn << (v6 ? " (IPv6)" : " (IPv4)") << ": handle "
-              << handle;
+    LOG(INFO) << "start_network " << profile.apn << (v6 ? " (IPv6)" : " (IPv4)") << " slot "
+              << slot << ": handle " << handle;
 
     g_clear_error(&err);
     auto* sin = qmi_message_wds_get_current_settings_input_new();
@@ -493,7 +654,7 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
                     QMI_WDS_REQUESTED_SETTINGS_DNS_ADDRESS | QMI_WDS_REQUESTED_SETTINGS_MTU |
                     QMI_WDS_REQUESTED_SETTINGS_IP_FAMILY),
             nullptr);
-    auto settings = QMI_SYNC(wds, get_current_settings, m.wds, sin, &err);
+    auto settings = QMI_SYNC(wds, get_current_settings, wds, sin, &err);
     qmi_message_wds_get_current_settings_input_unref(sin);
     if (!settings) {
         LOG(ERROR) << "get_current_settings: " << err->message;
@@ -522,13 +683,15 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
         qmi_message_wds_get_current_settings_output_get_ipv6_secondary_dns_address(
                 settings.get(), &dns6b, nullptr);
     }
+    std::vector<std::string> pcscf;
+    if (ims) pcscf = pcscfAddresses(wds);
 
     /* Linux side: rmnet mux device on top of the IPA netdev */
     std::string ipaIf = prop("ipa_iface", "rmnet_ipa0");
-    std::string ifname = prop("ifname", "rmnet_data0");
+    std::string ifname = slotIfname(slot);
     if (propInt("qmap", 1)) {
         setIfUp(ipaIf, true);
-        if (!createRmnet(ipaIf, ifname, propInt("mux_id", 1)))
+        if (!createRmnet(ipaIf, ifname, muxId(slot)))
             LOG(ERROR) << "rmnet link setup failed, data will not flow";
     } else {
         ifname = ipaIf;
@@ -575,16 +738,16 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
         if (dns2) r.dnses.push_back(ipv4ToString(dns2));
         if (gw) r.gateways.push_back(ipv4ToString(gw));
     }
+    r.pcscf = pcscf;
     r.mtuV4 = !v6 && mtu > 0 && mtu < 65536 ? mtu : 0;
     r.mtuV6 = v6 && mtu > 0 && mtu < 65536 ? mtu : 0;
     r.handoverFailureMode = aidl::SetupDataCallResult::HANDOVER_FAILURE_MODE_LEGACY;
     r.pduSessionId = 0;
-    LOG(INFO) << "data call up: " << ifname << (v6 ? " IPv6" : " IPv4") << " mtu " << mtu;
+    LOG(INFO) << "data call up: " << ifname << (v6 ? " IPv6" : " IPv4") << " mtu " << mtu
+              << (ims ? " (IMS, " + std::to_string(pcscf.size()) + " P-CSCF)" : "");
     {
         std::lock_guard lk(mCallLock);
-        mHandles[r.cid] = handle;
-        mV6[r.cid] = v6;
-        mAddrs[r.cid] = {ifname, v6 ? 0 : ip, prefix, v6, ip6Raw};
+        mCalls[r.cid] = {slot, handle, v6, {ifname, v6 ? 0 : ip, prefix, v6, ip6Raw}};
     }
     setupDataCallBase(r);
     respond()->setupDataCallResponse(noError(serial), r);
@@ -603,28 +766,23 @@ ScopedAStatus RadioData::setupDataCall(int32_t serial, AccessNetwork accessNetwo
 }
 
 void RadioData::dropCall(int32_t cid, bool stopNetwork) {
-    guint32 handle = 0;
-    IfAddr addr;
+    Call call;
     {
         std::lock_guard lk(mCallLock);
-        auto it = mHandles.find(cid);
-        if (it == mHandles.end()) return;
-        handle = it->second;
-        mHandles.erase(it);
-        mV6.erase(cid);
-        auto a = mAddrs.find(cid);
-        if (a != mAddrs.end()) {
-            addr = a->second;
-            mAddrs.erase(a);
-        }
+        auto it = mCalls.find(cid);
+        if (it == mCalls.end()) return;
+        call = it->second;
+        mCalls.erase(it);
     }
+    const IfAddr& addr = call.addr;
     if (!addr.ifname.empty() && addr.v6) ifAddr6(addr.ifname, addr.ip6, addr.prefix, false);
     else if (!addr.ifname.empty() && addr.ip) ifAddr(addr.ifname, addr.ip, addr.prefix, false);
     if (stopNetwork) {
+        QmiClientWds* wds = mSlots[call.slot].wds;
         g_autoptr(GError) err = nullptr;
         auto* in = qmi_message_wds_stop_network_input_new();
-        qmi_message_wds_stop_network_input_set_packet_data_handle(in, handle, nullptr);
-        auto out = QMI_SYNC(wds, stop_network, QmiModem::get().wds, in, &err);
+        qmi_message_wds_stop_network_input_set_packet_data_handle(in, call.handle, nullptr);
+        auto out = QMI_SYNC(wds, stop_network, wds, in, &err);
         qmi_message_wds_stop_network_input_unref(in);
         if (!out) LOG(WARNING) << "stop_network: " << err->message;
     }

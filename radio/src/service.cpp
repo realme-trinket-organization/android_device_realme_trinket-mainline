@@ -13,6 +13,7 @@
 #include "Qmi.h"
 #include "RadioConfig.h"
 #include "RadioData.h"
+#include "RadioIms.h"
 #include "RadioMessaging.h"
 #include "RadioModem.h"
 #include "RadioNetwork.h"
@@ -64,6 +65,15 @@ static void main() {
     auto data = publish<RadioData>("slot1", slot);
     auto messaging = publish<RadioMessaging>("slot1", slot);
     auto voice = publish<RadioVoice>("slot1", slot);
+    {
+        const auto instance = RadioIms::descriptor + "/slot1"s;
+        if (AServiceManager_isDeclared(instance.c_str())) {
+            auto ims = ndk::SharedRefBase::make<RadioIms>();
+            gHals.push_back(ims);
+            CHECK_EQ(AServiceManager_addService(ims->asBinder().get(), instance.c_str()), STATUS_OK);
+            LOG(INFO) << "published " << instance;
+        }
+    }
 
     auto& qmi = QmiModem::get();
     qmi.onReady([=] {
