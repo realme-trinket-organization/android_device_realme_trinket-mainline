@@ -40,6 +40,8 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
     struct Slot {
         QmiClientWds* wds = nullptr;
         bool bound = false;
+        QmiClient* qos = nullptr; /* bound to the same mux, reports bearers */
+        std::map<guint32, ::aidl::android::hardware::radio::data::QosSession> flows;
     };
     struct IfAddr {
         std::string ifname;
@@ -53,6 +55,7 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
         guint32 handle = 0;
         bool v6 = false;
         IfAddr addr;
+        ::aidl::android::hardware::radio::data::SetupDataCallResult result;
     };
 
     void doSetup(int32_t serial, ::aidl::android::hardware::radio::data::DataProfileInfo profile);
@@ -62,6 +65,9 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
     int muxId(int slot) const;
     std::string slotIfname(int slot) const;
     void watchSlot(int slot);
+    void setupQos(int slot, bool v6);
+    void onQosIndication(QmiMessage* message);
+    void publishQos(int slot);
     int imsProfileIndex(const ::aidl::android::hardware::radio::data::DataProfileInfo& profile);
     std::vector<std::string> pcscfAddresses(QmiClientWds* wds);
     bool startNetwork(int slot, const ::aidl::android::hardware::radio::data::DataProfileInfo& profile,

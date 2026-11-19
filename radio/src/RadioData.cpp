@@ -20,6 +20,7 @@
 #include <arpa/inet.h>
 #include <linux/if_addr.h>
 #include <linux/if_link.h>
+#include <algorithm>
 #include <array>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -29,6 +30,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <optional>
 
 #include <aidl/android/hardware/radio/RadioConst.h>
 #include <aidl/android/hardware/radio/data/ApnTypes.h>
@@ -302,6 +304,8 @@ void RadioData::setupIndications() {
     }
     mSlots[0].wds = QmiModem::get().wds;
     watchSlot(0);
+    QmiModem::get().onRawIndication(QMI_SERVICE_QOS,
+                                    [this](QmiMessage* message) { onQosIndication(message); });
 }
 
 bool RadioData::prepareDataPath() {
@@ -413,6 +417,249 @@ bool RadioData::bindSlot(int slot) {
     LOG(INFO) << "wds bound to mux " << muxId(slot) << " on ep iface " << epIface;
     mSlots[slot].bound = true;
     return true;
+}
+
+/*
+ * Dedicated bearers (the network's QCI 1 bearer for IMS voice) are QoS flows
+ * of the PDN. A QOS client bound to the slot's mux and the call's IP family
+ * gets an event report for each, which goes to Telephony as a QosSession of
+ * the call. This modem has the older QOS interface (no 0x002F), with nested
+ * TLVs:
+ *   0x002A SET CLIENT IP FAMILY PREF: TLV 0x01 u8 4/6
+ *   0x002D BIND SUBSCRIPTION: TLV 0x01 u32
+ *   0x0001 SET EVENT REPORT: TLV 0x10 global flow reporting (u8)
+ *   0x0001 EVENT REPORT (indication): TLV 0x10 per flow, holding
+ *     0x10 {u32 qos id, u8 new flow, u8 state: 1 activated, 2 modified,
+ *           3 deleted, 4 suspended, 5 enabled, 6 disabled}
+ *     0x11/0x12 TX/RX granted flow: 0x10 {0x12 {u32 max, u32 guaranteed} bit/s,
+ *           0x1F u8 LTE QCI, ...}
+ *     0x13/0x14 TX/RX filters: 0x10 per filter (see parseFilter)
+ *     0x15 u8 flow type (1: network initiated)
+ */
+constexpr guint16 kQosSetEventReport = 0x0001;
+constexpr guint16 kQosEventReportInd = 0x0001;
+constexpr guint16 kQosSetIpFamilyPref = 0x002A;
+constexpr guint16 kQosBindSubscription = 0x002D;
+
+void RadioData::setupQos(int slot, bool v6) {
+    auto& m = QmiModem::get();
+    auto& s = mSlots[slot];
+    if (s.qos) return; /* one family per slot: the first call's */
+    s.qos = m.allocateExtra(QMI_SERVICE_QOS);
+    if (!s.qos) {
+        LOG(WARNING) << "no QOS client for slot " << slot;
+        return;
+    }
+    g_autoptr(GError) err = nullptr;
+    auto* in = qmi_message_qos_bind_mux_data_port_input_new();
+    qmi_message_qos_bind_mux_data_port_input_set_endpoint(
+            in, QMI_DATA_ENDPOINT_TYPE_EMBEDDED, propInt("ep_iface", 1), nullptr);
+    qmi_message_qos_bind_mux_data_port_input_set_mux_id(in, muxId(slot), nullptr);
+    QmiClientQos* qos = QMI_CLIENT_QOS(s.qos);
+    auto out = QMI_SYNC(qos, bind_mux_data_port, qos, in, &err);
+    qmi_message_qos_bind_mux_data_port_input_unref(in);
+    if (!out) LOG(WARNING) << "qos bind_mux_data_port (mux " << muxId(slot) << "): " << err->message;
+    g_clear_error(&err);
+    if (QmiMessage* r = m.rawCommand(s.qos, kQosBindSubscription, {{0x01, {0xFF, 0, 0, 0}}}, &err))
+        qmi_message_unref(r);
+    g_clear_error(&err);
+    QmiMessage* r = m.rawCommand(s.qos, kQosSetIpFamilyPref,
+                                 {{0x01, {static_cast<uint8_t>(v6 ? 6 : 4)}}}, &err);
+    if (!r) {
+        LOG(WARNING) << "qos ip family: " << (err ? err->message : "failed");
+        return;
+    }
+    qmi_message_unref(r);
+    g_clear_error(&err);
+    r = m.rawCommand(s.qos, kQosSetEventReport, {{0x10, {0x01}}}, &err);
+    if (!r) {
+        LOG(WARNING) << "qos event report: " << (err ? err->message : "failed");
+        return;
+    }
+    qmi_message_unref(r);
+    LOG(INFO) << "qos flows reported for mux " << muxId(slot) << (v6 ? " IPv6" : " IPv4")
+              << " (cid " << int(qmi_client_get_cid(s.qos)) << ")";
+}
+
+static inline uint16_t le16(const guint8* p) { return p[0] | p[1] << 8; }
+static inline uint32_t le32(const guint8* p) {
+    return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24;
+}
+
+/* Walk nested TLVs (u8 type, u16 length, value) of a buffer. */
+template <typename Fn>
+static void forEachTlv(const guint8* p, size_t len, Fn fn) {
+    while (len >= 3) {
+        size_t l = le16(p + 1);
+        if (l + 3 > len) break;
+        fn(p[0], p + 3, l);
+        p += l + 3;
+        len -= l + 3;
+    }
+}
+
+/*
+ * One filter spec: 0x11 u8 IP version, 0x12/0x13 IPv4 src/dst {u32 addr,
+ * u32 mask}, 0x14 u8 protocol (6, 17, 0xFD both), 0x16/0x17 IPv6 src/dst
+ * {16 bytes, u8 prefix}, 0x1B-0x1E TCP/UDP src/dst ports and 0x24/0x25
+ * transport src/dst ports {u16 start, u16 range}, 0x22 u8 precedence.
+ * TX filters match uplink packets (source = us), RX filters downlink ones.
+ */
+static aidl::QosFilter parseFilter(const guint8* p, size_t len, bool tx) {
+    aidl::QosFilter f{};
+    f.direction = tx ? aidl::QosFilter::DIRECTION_UPLINK : aidl::QosFilter::DIRECTION_DOWNLINK;
+    f.protocol = aidl::QosFilter::PROTOCOL_UNSPECIFIED;
+    f.tos.set<aidl::QosFilterTypeOfService::noinit>(true);
+    f.flowLabel.set<aidl::QosFilterIpv6FlowLabel::noinit>(true);
+    f.spi.set<aidl::QosFilterIpsecSpi::noinit>(true);
+    std::vector<std::string> src, dst;
+    std::optional<aidl::PortRange> srcPort, dstPort;
+    char buf[INET6_ADDRSTRLEN];
+    forEachTlv(p, len, [&](guint8 t, const guint8* v, size_t l) {
+        switch (t) {
+            case 0x12:
+            case 0x13:
+                if (l >= 8) {
+                    uint32_t mask = le32(v + 4);
+                    (t == 0x12 ? src : dst)
+                            .push_back(ipv4ToString(le32(v)) + "/" +
+                                       std::to_string(mask ? __builtin_popcount(mask) : 32));
+                }
+                break;
+            case 0x14:
+                if (l >= 1 && (v[0] == 6 || v[0] == 17)) f.protocol = static_cast<int8_t>(v[0]);
+                break;
+            case 0x16:
+            case 0x17:
+                if (l >= 17 && inet_ntop(AF_INET6, v, buf, sizeof(buf)))
+                    (t == 0x16 ? src : dst)
+                            .push_back(std::string(buf) + "/" + std::to_string(v[16] ? v[16] : 128));
+                break;
+            case 0x1B: case 0x1D: case 0x24:
+            case 0x1C: case 0x1E: case 0x25:
+                if (l >= 4) {
+                    aidl::PortRange range{le16(v), le16(v) + le16(v + 2)};
+                    (t == 0x1B || t == 0x1D || t == 0x24 ? srcPort : dstPort) = range;
+                    if (t <= 0x1C) f.protocol = aidl::QosFilter::PROTOCOL_TCP;
+                    else if (t <= 0x1E) f.protocol = aidl::QosFilter::PROTOCOL_UDP;
+                }
+                break;
+            case 0x22:
+                if (l >= 1) f.precedence = v[0];
+                break;
+        }
+    });
+    f.localAddresses = tx ? src : dst;
+    f.remoteAddresses = tx ? dst : src;
+    f.localPort = tx ? srcPort : dstPort;
+    f.remotePort = tx ? dstPort : srcPort;
+    return f;
+}
+
+struct QosFlowEvent {
+    guint32 id = 0;
+    int state = 0;
+    bool haveSpec = false;
+    aidl::QosSession session;
+};
+
+static QosFlowEvent parseFlow(const guint8* p, size_t len) {
+    QosFlowEvent ev;
+    aidl::EpsQos eps{};
+    ev.session.qosSessionId = 0;
+    forEachTlv(p, len, [&](guint8 t, const guint8* v, size_t l) {
+        if (t == 0x10 && l >= 6) {
+            ev.id = le32(v);
+            ev.state = v[5];
+        } else if ((t == 0x11 || t == 0x12) && l >= 3) {
+            ev.haveSpec = true;
+            forEachTlv(v, l, [&](guint8, const guint8* spec, size_t sl) {
+                forEachTlv(spec, sl, [&](guint8 pt, const guint8* pv, size_t pl) {
+                    if (pt == 0x12 && pl >= 8) {
+                        aidl::QosBandwidth bw{static_cast<int32_t>(le32(pv) / 1000),
+                                              static_cast<int32_t>(le32(pv + 4) / 1000)};
+                        (t == 0x11 ? eps.uplink : eps.downlink) = bw;
+                    } else if (pt == 0x1F && pl >= 1 && pv[0]) {
+                        eps.qci = pv[0];
+                    }
+                });
+            });
+        } else if (t == 0x13 || t == 0x14) {
+            ev.haveSpec = true;
+            forEachTlv(v, l, [&](guint8, const guint8* fv, size_t fl) {
+                ev.session.qosFilters.push_back(parseFilter(fv, fl, t == 0x13));
+            });
+        }
+    });
+    ev.session.qosSessionId = static_cast<int32_t>(ev.id);
+    ev.session.qos.set<aidl::Qos::eps>(eps);
+    return ev;
+}
+
+void RadioData::onQosIndication(QmiMessage* message) {
+    if (qmi_message_get_message_id(message) != kQosEventReportInd) return;
+    guint8 cid = qmi_message_get_client_id(message);
+    int slot = -1;
+    for (int i = 0; i < kSlots; i++)
+        if (mSlots[i].qos && qmi_client_get_cid(mSlots[i].qos) == cid) slot = i;
+    std::vector<QosFlowEvent> events;
+    struct Ctx {
+        std::vector<QosFlowEvent>* events;
+    } ctx{&events};
+    qmi_message_foreach_raw_tlv(
+            message,
+            [](guint8 type, const guint8* value, gsize length, gpointer ud) {
+                LOG(DEBUG) << "qos event TLV 0x" << std::hex << int(type) << std::dec << " ("
+                           << length << "): " << bytesToHex(value, length);
+                if (type == 0x10)
+                    static_cast<Ctx*>(ud)->events->push_back(parseFlow(value, length));
+            },
+            &ctx);
+    if (slot < 0) {
+        LOG(WARNING) << "qos event for cid " << int(cid) << " without a slot";
+        return;
+    }
+    for (auto& ev : events) {
+        const auto& eps = ev.session.qos.get<aidl::Qos::eps>();
+        LOG(INFO) << "qos flow " << ev.id << " state " << ev.state << " on slot " << slot
+                  << ": qci " << eps.qci << ", ul " << eps.uplink.guaranteedBitrateKbps << "/"
+                  << eps.uplink.maxBitrateKbps << " dl " << eps.downlink.guaranteedBitrateKbps
+                  << "/" << eps.downlink.maxBitrateKbps << " kbps, "
+                  << ev.session.qosFilters.size() << " filters";
+        for (const auto& f : ev.session.qosFilters) LOG(INFO) << "  " << f.toString();
+    }
+    mExec.post([this, slot, events] {
+        auto& flows = mSlots[slot].flows;
+        for (const auto& ev : events) {
+            if (ev.state == 3 /* deleted */) {
+                flows.erase(ev.id);
+            } else if (ev.state == 4 || ev.state == 6 /* suspended, disabled */) {
+                continue;
+            } else if (ev.haveSpec) {
+                /*
+                 * Only dedicated bearers: they always come with a TFT. A
+                 * change without specs keeps what is known.
+                 */
+                if (ev.session.qosFilters.empty()) flows.erase(ev.id);
+                else flows[ev.id] = ev.session;
+            }
+        }
+        publishQos(slot);
+    });
+}
+
+void RadioData::publishQos(int slot) {
+    std::vector<aidl::SetupDataCallResult> changed;
+    {
+        std::lock_guard lk(mCallLock);
+        for (auto& [cid, c] : mCalls) {
+            if (c.slot != slot) continue;
+            c.result.qosSessions.clear();
+            for (const auto& [id, f] : mSlots[slot].flows) c.result.qosSessions.push_back(f);
+            changed.push_back(c.result);
+        }
+    }
+    for (auto& r : changed) setupDataCallBase(r);
 }
 
 static int prefixFromMask(uint32_t mask) {
@@ -747,10 +994,13 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
               << (ims ? " (IMS, " + std::to_string(pcscf.size()) + " P-CSCF)" : "");
     {
         std::lock_guard lk(mCallLock);
-        mCalls[r.cid] = {slot, handle, v6, {ifname, v6 ? 0 : ip, prefix, v6, ip6Raw}};
+        if (!mSlots[slot].flows.empty())
+            for (const auto& [id, f] : mSlots[slot].flows) r.qosSessions.push_back(f);
+        mCalls[r.cid] = {slot, handle, v6, {ifname, v6 ? 0 : ip, prefix, v6, ip6Raw}, r};
     }
     setupDataCallBase(r);
     respond()->setupDataCallResponse(noError(serial), r);
+    setupQos(slot, v6);
 }
 
 ScopedAStatus RadioData::setupDataCall(int32_t serial, AccessNetwork accessNetwork,
@@ -773,6 +1023,9 @@ void RadioData::dropCall(int32_t cid, bool stopNetwork) {
         if (it == mCalls.end()) return;
         call = it->second;
         mCalls.erase(it);
+        bool slotUsed = false;
+        for (auto& [id, c] : mCalls) slotUsed |= c.slot == call.slot;
+        if (!slotUsed) mSlots[call.slot].flows.clear();
     }
     const IfAddr& addr = call.addr;
     if (!addr.ifname.empty() && addr.v6) ifAddr6(addr.ifname, addr.ip6, addr.prefix, false);
