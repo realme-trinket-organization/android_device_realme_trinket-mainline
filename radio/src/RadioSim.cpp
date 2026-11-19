@@ -355,20 +355,20 @@ static bool sendEnvelopeCat(const std::vector<uint8_t>& data, aidl::IccIoResult*
         LOG(WARNING) << "cat send envelope: " << (err ? err->message : "failed");
         return false;
     }
-    qmi_message_foreach_raw_tlv(
-            resp,
-            [](guint8 type, const guint8* value, gsize length, gpointer) {
-                LOG(DEBUG) << "cat envelope TLV 0x" << std::hex << int(type) << std::dec << " ("
-                           << length << "): " << bytesToHex(value, length);
-            },
-            nullptr);
+    /*
+     * TLV 0x10: two bytes that are not a status word on this modem (for
+     * example 40 CE or 52 70), then u8 length and the card's response data, e.g. a
+     * call control result (00 allowed, 01 not allowed, 02 allowed with a
+     * modified address). The modem only returns it once the card took the
+     * envelope, so it stands for 90 00.
+     */
     guint16 len = 0;
-    const guint8* sw = qmi_message_get_raw_tlv(resp, 0x10, &len);
-    bool ok = sw && len >= 3 && len >= 3 + sw[2];
+    const guint8* rsp = qmi_message_get_raw_tlv(resp, 0x10, &len);
+    bool ok = rsp && len >= 3 && len >= 3 + rsp[2];
     if (ok) {
-        r->sw1 = sw[0];
-        r->sw2 = sw[1];
-        r->simResponse = bytesToHex(sw + 3, sw[2]);
+        r->sw1 = 0x90;
+        r->sw2 = 0x00;
+        r->simResponse = bytesToHex(rsp + 3, rsp[2]);
     } else {
         LOG(WARNING) << "cat send envelope: no card response";
     }
