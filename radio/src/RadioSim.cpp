@@ -160,7 +160,16 @@ static SimSnapshot buildSnapshot(guint16 gwPrimary, GArray* cards) {
             cs.cardState = aidl::CardStatus::STATE_PRESENT;
             break;
         case QMI_UIM_CARD_STATE_ERROR:
-            cs.cardState = aidl::CardStatus::STATE_ERROR;
+            switch (card.error_code) {
+                case QMI_UIM_CARD_ERROR_POWER_DOWN:
+                case QMI_UIM_CARD_ERROR_NO_ATR_RECEIVED:
+                case QMI_UIM_CARD_ERROR_POSSIBLY_REMOVED:
+                    cs.cardState = aidl::CardStatus::STATE_ABSENT;
+                    break;
+                default:
+                    cs.cardState = aidl::CardStatus::STATE_ERROR;
+            }
+            LOG(INFO) << "card error " << static_cast<int>(card.error_code);
             break;
         default:
             cs.cardState = aidl::CardStatus::STATE_ABSENT;
