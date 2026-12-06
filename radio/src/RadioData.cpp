@@ -239,20 +239,29 @@ static bool createRmnet(const std::string& parent, const std::string& name, uint
 /* ---------------- QMI data path ---------------- */
 
 int RadioData::muxId(int slot) const {
-    return propInt("mux_id", 1) + slot;
+    return propInt("mux_id", 1) + sub() * kSlots + slot;
 }
 
 std::string RadioData::slotIfname(int slot) const {
-    if (slot == 0) return prop("ifname", "rmnet_data0");
-    return "rmnet_data" + std::to_string(slot);
+    if (sub() == 0 && slot == 0) return prop("ifname", "rmnet_data0");
+    return "rmnet_data" + std::to_string(sub() * kSlots + slot);
 }
 
-/* The first slot uses the shared WDS client, the others get their own. */
+/*
+ * The first slot uses the subscription's WDS client, the others get their
+ * own, bound to the same subscription (an unbound one acts on the primary).
+ */
 QmiClientWds* RadioData::slotClient(int slot) {
     auto& s = mSlots[slot];
-    if (slot == 0) s.wds = QmiModem::get().wds;
+    if (slot == 0) s.wds = subWds();
     if (!s.wds) {
-        s.wds = QMI_CLIENT_WDS(QmiModem::get().allocateExtra(QMI_SERVICE_WDS));
+        auto& m = QmiModem::get();
+        QmiClient* c = m.allocateExtra(QMI_SERVICE_WDS);
+        if (c && !m.bindSubscription(c, sub())) {
+            LOG(ERROR) << "extra WDS client not bound to subscription " << sub();
+            m.release(&c);
+        }
+        s.wds = QMI_CLIENT_WDS(c);
         if (s.wds) watchSlot(slot);
     }
     return s.wds;
@@ -277,7 +286,7 @@ void RadioData::watchSlot(int slot) {
                 qmi_indication_wds_packet_service_status_output_get_ip_family(o, &family,
                                                                               nullptr);
                 LOG(INFO) << "packet service status " << status << " family " << family
-                          << " slot " << slot;
+                          << " slot " << slot << " sub " << sub();
                 if (status != QMI_WDS_CONNECTION_STATUS_DISCONNECTED) return;
                 mExec.post([this, family, slot] {
                     std::vector<int32_t> cids;
@@ -298,18 +307,22 @@ void RadioData::watchSlot(int slot) {
 }
 
 void RadioData::setupIndications() {
-    if (!QmiModem::get().wds) {
-        LOG(ERROR) << "no WDS client, mobile data unavailable";
+    if (!subWds()) {
+        LOG(ERROR) << "no WDS client for SIM slot " << sub() + 1 << ", mobile data unavailable";
         return;
     }
-    mSlots[0].wds = QmiModem::get().wds;
+    mSlots[0].wds = subWds();
     watchSlot(0);
     QmiModem::get().onRawIndication(QMI_SERVICE_QOS,
                                     [this](QmiMessage* message) { onQosIndication(message); });
 }
 
+/* The data format is the port's, for both subscriptions: set it once. */
 bool RadioData::prepareDataPath() {
-    if (mDataPathReady) return true;
+    static std::mutex lock;
+    static bool ready = false;
+    std::lock_guard lk(lock);
+    if (ready) return true;
     auto& m = QmiModem::get();
     const int epIface = propInt("ep_iface", 1);
     const bool qmap = propInt("qmap", 1) != 0;
@@ -388,7 +401,7 @@ bool RadioData::prepareDataPath() {
                       << int(qos) << " (ep iface " << epIface << ")";
         }
     }
-    mDataPathReady = true;
+    ready = true;
     return true;
 }
 
@@ -414,7 +427,8 @@ bool RadioData::bindSlot(int slot) {
         LOG(ERROR) << "wds bind_mux_data_port (mux " << muxId(slot) << "): " << err->message;
         return false;
     }
-    LOG(INFO) << "wds bound to mux " << muxId(slot) << " on ep iface " << epIface;
+    LOG(INFO) << "wds (sub " << sub() << ") bound to mux " << muxId(slot) << " on ep iface "
+              << epIface;
     mSlots[slot].bound = true;
     return true;
 }
@@ -609,14 +623,12 @@ void RadioData::onQosIndication(QmiMessage* message) {
     qmi_message_foreach_raw_tlv(
             message,
             [](guint8 type, const guint8* value, gsize length, gpointer ud) {
-                LOG(DEBUG) << "qos event TLV 0x" << std::hex << int(type) << std::dec << " ("
-                           << length << "): " << bytesToHex(value, length);
                 if (type == 0x10)
                     static_cast<Ctx*>(ud)->events->push_back(parseFlow(value, length));
             },
             &ctx);
+    /* every RadioData sees every QOS indication: the other SIM slot's are not ours */
     if (slot < 0) {
-        LOG(WARNING) << "qos event for cid " << int(cid) << " without a slot";
         return;
     }
     for (auto& ev : events) {
@@ -684,12 +696,12 @@ static QmiWdsPdpType pdpType(aidl::PdpProtocolType p) {
  * existing one, updated, or a new one.
  */
 int RadioData::imsProfileIndex(const aidl::DataProfileInfo& profile) {
-    auto& m = QmiModem::get();
+    QmiClientWds* wds = subWds();
     g_autoptr(GError) err = nullptr;
     int index = -1;
     auto* lin = qmi_message_wds_get_profile_list_input_new();
     qmi_message_wds_get_profile_list_input_set_profile_type(lin, QMI_WDS_PROFILE_TYPE_3GPP, nullptr);
-    auto list = QMI_SYNC(wds, get_profile_list, m.wds, lin, &err);
+    auto list = QMI_SYNC(wds, get_profile_list, wds, lin, &err);
     qmi_message_wds_get_profile_list_input_unref(lin);
     GArray* profiles = nullptr;
     if (list) qmi_message_wds_get_profile_list_output_get_profile_list(list.get(), &profiles, nullptr);
@@ -699,7 +711,7 @@ int RadioData::imsProfileIndex(const aidl::DataProfileInfo& profile) {
         auto* sin = qmi_message_wds_get_profile_settings_input_new();
         qmi_message_wds_get_profile_settings_input_set_profile_id(sin, QMI_WDS_PROFILE_TYPE_3GPP,
                                                                   p.profile_index, nullptr);
-        auto s = QMI_SYNC(wds, get_profile_settings, m.wds, sin, &err);
+        auto s = QMI_SYNC(wds, get_profile_settings, wds, sin, &err);
         qmi_message_wds_get_profile_settings_input_unref(sin);
         const gchar* apn = nullptr;
         if (s && qmi_message_wds_get_profile_settings_output_get_apn_name(s.get(), &apn, nullptr) &&
@@ -714,7 +726,7 @@ int RadioData::imsProfileIndex(const aidl::DataProfileInfo& profile) {
         qmi_message_wds_modify_profile_input_set_pdp_type(in, pdpType(profile.protocol), nullptr);
         qmi_message_wds_modify_profile_input_set_pcscf_address_using_pco(in, TRUE, nullptr);
         qmi_message_wds_modify_profile_input_set_imcn_flag(in, TRUE, nullptr);
-        auto out = QMI_SYNC(wds, modify_profile, m.wds, in, &err);
+        auto out = QMI_SYNC(wds, modify_profile, wds, in, &err);
         qmi_message_wds_modify_profile_input_unref(in);
         if (!out) LOG(WARNING) << "modify IMS profile " << index << ": " << err->message;
     } else {
@@ -724,7 +736,7 @@ int RadioData::imsProfileIndex(const aidl::DataProfileInfo& profile) {
         qmi_message_wds_create_profile_input_set_pdp_type(in, pdpType(profile.protocol), nullptr);
         qmi_message_wds_create_profile_input_set_pcscf_address_using_pco(in, TRUE, nullptr);
         qmi_message_wds_create_profile_input_set_imcn_flag(in, TRUE, nullptr);
-        auto out = QMI_SYNC(wds, create_profile, m.wds, in, &err);
+        auto out = QMI_SYNC(wds, create_profile, wds, in, &err);
         qmi_message_wds_create_profile_input_unref(in);
         guint8 idx = 0;
         if (out && qmi_message_wds_create_profile_output_get_profile_identifier(out.get(), nullptr,
@@ -848,7 +860,7 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
         r.active = aidl::SetupDataCallResult::DATA_CONNECTION_STATUS_INACTIVE;
         respond()->setupDataCallResponse(noError(serial), r);
     };
-    if (!QmiModem::get().wds) return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "no WDS");
+    if (!subWds()) return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "no WDS");
     if (!prepareDataPath()) return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "data path");
 
     int slot = -1;

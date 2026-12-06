@@ -526,6 +526,185 @@ qmux:
     wda = QMI_CLIENT_WDA(allocate(QMI_SERVICE_WDA, false));
     LOG(INFO) << "QMI clients on " << kQmuxPath << ": dms nas uim" << (wms ? " wms" : "")
               << (voice ? " voice" : "") << (wds ? " wds" : "") << (wda ? " wda" : "");
+    setupSubscriptions();
+    return true;
+}
+
+/* ---------------- DSDS subscriptions ---------------- */
+
+/* Not in libqmi: TLV 0x01 is the subscription (u8; u32 for DMS) */
+constexpr guint16 kNasBindSubscription = 0x0045;
+constexpr guint16 kVoiceBindSubscription = 0x0044;
+constexpr guint16 kWmsBindSubscription = 0x004C;
+constexpr guint16 kDmsBindSubscription = 0x0054;
+constexpr guint16 kNasRegisterIndications = 0x0003;
+constexpr guint16 kNasSetDualStandbyPref = 0x004B;
+constexpr guint16 kNasDualStandbyPrefInd = 0x0047;
+constexpr guint16 kNasSubscriptionInfoInd = 0x0048;
+constexpr guint16 kNasGetSubscriptionInfo = 0x007C;
+/* what this modem reports for its two subscriptions, should the query fail */
+constexpr uint32_t kDefaultVsid[QmiModem::kSubs] = {0x10C01000, 0x10DC1000};
+
+void QmiModem::release(QmiClient** client) {
+    QmiDevice* device = mDevice;
+    runOnLoop([&] {
+        if (*client && device)
+            qmi_device_release_client(device, *client, QMI_DEVICE_RELEASE_CLIENT_FLAGS_RELEASE_CID,
+                                      5, nullptr, nullptr, nullptr);
+        g_clear_object(client);
+    });
+}
+
+bool QmiModem::bindSubscription(QmiClient* client, int sub) {
+    if (!client) return false;
+    g_autoptr(GError) err = nullptr;
+    const QmiService service = qmi_client_get_service(client);
+    if (service == QMI_SERVICE_WDS) {
+        auto* in = qmi_message_wds_bind_subscription_input_new();
+        qmi_message_wds_bind_subscription_input_set_subscription_id(
+                in, sub ? QMI_SUBSCRIPTION_TYPE_SECONDARY : QMI_SUBSCRIPTION_TYPE_PRIMARY, nullptr);
+        auto out = QMI_SYNC(wds, bind_subscription, QMI_CLIENT_WDS(client), in, &err);
+        qmi_message_wds_bind_subscription_input_unref(in);
+        if (!out) {
+            LOG(WARNING) << "wds bind subscription " << sub << ": " << err->message;
+            return false;
+        }
+        return true;
+    }
+    guint16 msg = 0;
+    std::vector<uint8_t> value{static_cast<uint8_t>(sub)};
+    switch (service) {
+        case QMI_SERVICE_NAS:
+            msg = kNasBindSubscription;
+            break;
+        case QMI_SERVICE_VOICE:
+            msg = kVoiceBindSubscription;
+            break;
+        case QMI_SERVICE_WMS:
+            msg = kWmsBindSubscription;
+            break;
+        case QMI_SERVICE_DMS:
+            msg = kDmsBindSubscription;
+            value = {static_cast<uint8_t>(sub), 0, 0, 0};
+            break;
+        default:
+            LOG(ERROR) << "no subscription binding for " << qmi_service_get_string(service);
+            return false;
+    }
+    QmiMessage* r = rawCommand(client, msg, {{0x01, value}}, &err);
+    if (!r) {
+        LOG(WARNING) << qmi_service_get_string(service) << " bind subscription " << sub << ": "
+                     << (err ? err->message : "failed");
+        return false;
+    }
+    qmi_message_unref(r);
+    return true;
+}
+
+static void logTlvs(const char* what, QmiMessage* m) {
+    std::string s;
+    qmi_message_foreach_raw_tlv(
+            m,
+            [](guint8 type, const guint8* value, gsize length, gpointer ud) {
+                *static_cast<std::string*>(ud) +=
+                        " " + bytesToHex(&type, 1) + "=" + bytesToHex(value, length);
+            },
+            &s);
+    LOG(INFO) << what << ":" << s;
+}
+
+/*
+ * Runs on the connect thread once the primary clients exist. The primary set
+ * is bound to subscription 0 explicitly (the modem would also take unbound
+ * clients as primary); the secondary set is optional: a missing or unbound
+ * client of subscription 1 is dropped, so that it can never act on
+ * subscription 0 behind slot 2's back.
+ */
+void QmiModem::setupSubscriptions() {
+    mSubs[0] = {dms, nas, wms, voice, wds, kDefaultVsid[0]};
+    for (QmiClient* c : {QMI_CLIENT(nas), QMI_CLIENT(voice), QMI_CLIENT(wms), QMI_CLIENT(dms),
+                         QMI_CLIENT(wds)})
+        if (c) bindSubscription(c, 0);
+
+    Subscription& s = mSubs[1];
+    s = {};
+    s.vsid = kDefaultVsid[1];
+    s.nas = QMI_CLIENT_NAS(allocate(QMI_SERVICE_NAS, false));
+    s.voice = QMI_CLIENT_VOICE(allocate(QMI_SERVICE_VOICE, false));
+    s.wms = QMI_CLIENT_WMS(allocate(QMI_SERVICE_WMS, false));
+    s.dms = QMI_CLIENT_DMS(allocate(QMI_SERVICE_DMS, false));
+    s.wds = QMI_CLIENT_WDS(allocate(QMI_SERVICE_WDS, false));
+    for (QmiClient** c : {reinterpret_cast<QmiClient**>(&s.nas),
+                          reinterpret_cast<QmiClient**>(&s.voice),
+                          reinterpret_cast<QmiClient**>(&s.wms),
+                          reinterpret_cast<QmiClient**>(&s.dms),
+                          reinterpret_cast<QmiClient**>(&s.wds)}) {
+        if (*c && !bindSubscription(*c, 1)) release(c);
+    }
+    LOG(INFO) << "secondary subscription clients:" << (s.nas ? " nas" : "")
+              << (s.voice ? " voice" : "") << (s.wms ? " wms" : "") << (s.dms ? " dms" : "")
+              << (s.wds ? " wds" : "");
+
+    /* NAS GET SUBSCRIPTION INFO on a bound client, TLV 0x13: u32 VSID */
+    for (int i = 0; i < kSubs; i++) {
+        if (!mSubs[i].nas) continue;
+        g_autoptr(GError) err = nullptr;
+        QmiMessage* r = rawCommand(QMI_CLIENT(mSubs[i].nas), kNasGetSubscriptionInfo, {}, &err);
+        if (!r) {
+            LOG(WARNING) << "nas subscription info " << i << ": " << (err ? err->message : "failed");
+            continue;
+        }
+        guint16 len = 0;
+        const guint8* v = qmi_message_get_raw_tlv(r, 0x13, &len);
+        if (v && len >= 4) mSubs[i].vsid = v[0] | v[1] << 8 | v[2] << 16 | uint32_t(v[3]) << 24;
+        logTlvs(("subscription " + std::to_string(i) + " info").c_str(), r);
+        qmi_message_unref(r);
+    }
+
+    /* Dual standby preference (0x14) and subscription info (0x15) indications, logged */
+    onRawIndication(QMI_SERVICE_NAS, [](QmiMessage* m) {
+        guint16 id = qmi_message_get_message_id(m);
+        if (id == kNasDualStandbyPrefInd) logTlvs("dual standby", m);
+        else if (id == kNasSubscriptionInfoInd)
+            logTlvs(("subscription info (cid " + std::to_string(qmi_message_get_client_id(m)) +
+                     ")").c_str(), m);
+    });
+    g_autoptr(GError) err = nullptr;
+    if (QmiMessage* r = rawCommand(QMI_CLIENT(nas), kNasRegisterIndications,
+                                   {{0x14, {0x01}}, {0x15, {0x01}}}, &err))
+        qmi_message_unref(r);
+    else
+        LOG(WARNING) << "nas dual standby indications: " << (err ? err->message : "failed");
+}
+
+bool QmiModem::setActiveSubscriptions(uint64_t mask) {
+    std::lock_guard lk(mStandbyLock);
+    if (mask == mActiveMask) return true;
+    std::vector<uint8_t> v(8);
+    for (int i = 0; i < 8; i++) v[i] = (mask >> (8 * i)) & 0xff;
+    g_autoptr(GError) err = nullptr;
+    QmiMessage* r = rawCommand(QMI_CLIENT(nas), kNasSetDualStandbyPref, {{0x14, v}}, &err);
+    if (!r) {
+        LOG(WARNING) << "active subscriptions " << mask << ": " << (err ? err->message : "failed");
+        return false;
+    }
+    qmi_message_unref(r);
+    LOG(INFO) << "active subscriptions mask " << mask;
+    mActiveMask = mask;
+    return true;
+}
+
+bool QmiModem::setDefaultDataSubscription(int sub) {
+    g_autoptr(GError) err = nullptr;
+    QmiMessage* r = rawCommand(QMI_CLIENT(nas), kNasSetDualStandbyPref,
+                               {{0x12, {static_cast<uint8_t>(sub)}}}, &err);
+    if (!r) {
+        LOG(WARNING) << "default data subscription " << sub << ": "
+                     << (err ? err->message : "failed");
+        return false;
+    }
+    qmi_message_unref(r);
+    LOG(INFO) << "default data subscription " << sub;
     return true;
 }
 
@@ -533,13 +712,20 @@ void QmiModem::closeQmux() {
     QmiDevice* device = mDevice;
     runOnLoop([&] {
         /* release CIDs on the modem, then drop our refs */
-        for (QmiClient** c : {reinterpret_cast<QmiClient**>(&dms), reinterpret_cast<QmiClient**>(&nas),
-                              reinterpret_cast<QmiClient**>(&uim)}) {
+        Subscription& s = mSubs[1];
+        for (QmiClient** c :
+             {reinterpret_cast<QmiClient**>(&dms), reinterpret_cast<QmiClient**>(&nas),
+              reinterpret_cast<QmiClient**>(&uim), reinterpret_cast<QmiClient**>(&wms),
+              reinterpret_cast<QmiClient**>(&voice), reinterpret_cast<QmiClient**>(&wds),
+              reinterpret_cast<QmiClient**>(&wda), reinterpret_cast<QmiClient**>(&s.dms),
+              reinterpret_cast<QmiClient**>(&s.nas), reinterpret_cast<QmiClient**>(&s.wms),
+              reinterpret_cast<QmiClient**>(&s.voice), reinterpret_cast<QmiClient**>(&s.wds)}) {
             if (*c && device)
                 qmi_device_release_client(device, *c, QMI_DEVICE_RELEASE_CLIENT_FLAGS_RELEASE_CID,
                                           5, nullptr, nullptr, nullptr);
             g_clear_object(c);
         }
+        mSubs[0] = {};
         if (device) qmi_device_close_async(device, 5, nullptr, nullptr, nullptr);
     });
     {

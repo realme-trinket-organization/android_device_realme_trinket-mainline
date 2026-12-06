@@ -27,6 +27,10 @@ class RadioNetwork : public ::android::hardware::radio::minimal::RadioNetwork {
                                                       int32_t networkTypeBitmap) override;
 
   private:
+    /* this slot's subscription's NAS client */
+    int sub() const { return subForSlot(mContext->getSlotIndex()); }
+    QmiClientNas* nas() const { return QmiModem::get().sub(sub()).nas; }
+
     struct Serving {
         bool ok = false;
         QmiNasRegistrationState reg = QMI_NAS_REGISTRATION_STATE_UNKNOWN;

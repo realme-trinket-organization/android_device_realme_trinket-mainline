@@ -61,6 +61,8 @@ class RadioMessaging : public ::android::hardware::radio::minimal::RadioSlotBase
             respond;
 
   private:
+    /* this slot's subscription's WMS client */
+    QmiClientWms* wms() const { return QmiModem::get().sub(subForSlot(mContext->getSlotIndex())).wms; }
     void doSend(int32_t serial, const aidlMsg::GsmSmsMessage& message, bool expectMore);
     void ack(bool success);
     void readStored(QmiWmsStorageType storage, guint32 index);

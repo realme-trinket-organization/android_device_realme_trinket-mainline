@@ -10,8 +10,11 @@
 #include <strings.h>
 
 #include <algorithm>
+#include <chrono>
 #include <ios>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include <libminradio/debug.h>
 #include <libminradio/response.h>
@@ -125,15 +128,28 @@ static std::string bcdSwapped(const std::string& hex, size_t startByte = 0) {
     return d;
 }
 
-static std::string readIccid() {
-    /* EF_ICCID 3F00/2FE2, card level, always readable (no PIN) */
-    return bcdSwapped(uimReadTransparent(QMI_UIM_SESSION_TYPE_CARD_SLOT_1, 0x2FE2, "3F00"));
+QmiUimSessionType RadioSim::gwSession() const {
+    return slot() == 0 ? QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING
+                       : QMI_UIM_SESSION_TYPE_SECONDARY_GW_PROVISIONING;
 }
 
-static std::string readImsi() {
+QmiUimSessionType RadioSim::cardSession() const {
+    return slot() == 0 ? QMI_UIM_SESSION_TYPE_CARD_SLOT_1 : QMI_UIM_SESSION_TYPE_CARD_SLOT_2;
+}
+
+QmiUimSessionType RadioSim::nonProvSession() const {
+    return slot() == 0 ? QMI_UIM_SESSION_TYPE_NONPROVISIONING_SLOT_1
+                       : QMI_UIM_SESSION_TYPE_NONPROVISIONING_SLOT_2;
+}
+
+std::string RadioSim::readIccid() {
+    /* EF_ICCID 3F00/2FE2, card level, always readable (no PIN) */
+    return bcdSwapped(uimReadTransparent(cardSession(), 0x2FE2, "3F00"));
+}
+
+std::string RadioSim::readImsi() {
     /* EF_IMSI (6F07) of the GW provisioning app: len, then parity nibble + digits */
-    std::string hex = uimReadTransparent(QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING, 0x6F07,
-                                         "3F007FFF");
+    std::string hex = uimReadTransparent(gwSession(), 0x6F07, "3F007FFF");
     if (hex.size() < 4) return "";
     std::string d(1, hex[2]); /* high nibble of byte 1 = first digit */
     d += bcdSwapped(hex, 2);
@@ -141,8 +157,13 @@ static std::string readImsi() {
     return d;
 }
 
+/*
+ * Card status of one physical slot (0-based, the card's index in the list).
+ * gwIndex is the index_gw_* entry of the slot's provisioning session:
+ * slot << 8 | app index, 0xFFFF when the session has no app.
+ */
 template <typename CardElement, typename AppElement>
-static SimSnapshot buildSnapshot(guint16 gwPrimary, GArray* cards) {
+static SimSnapshot buildSnapshot(guint16 gwIndexOfSession, GArray* cards, int slot) {
     SimSnapshot snap;
     snap.valid = true;
     auto& cs = snap.card;
@@ -150,11 +171,11 @@ static SimSnapshot buildSnapshot(guint16 gwPrimary, GArray* cards) {
     cs.gsmUmtsSubscriptionAppIndex = -1;
     cs.cdmaSubscriptionAppIndex = -1;
     cs.imsSubscriptionAppIndex = -1;
-    cs.slotMap = {.physicalSlotId = 0, .portId = 0};
+    cs.slotMap = {.physicalSlotId = slot, .portId = 0};
     cs.supportedMepMode = aidlConfig::MultipleEnabledProfilesMode::NONE;
-    if (!cards || cards->len == 0) return snap;
+    if (!cards || static_cast<int>(cards->len) <= slot) return snap;
 
-    auto& card = g_array_index(cards, CardElement, 0);
+    auto& card = g_array_index(cards, CardElement, slot);
     switch (card.card_state) {
         case QMI_UIM_CARD_STATE_PRESENT:
             cs.cardState = aidl::CardStatus::STATE_PRESENT;
@@ -176,7 +197,10 @@ static SimSnapshot buildSnapshot(guint16 gwPrimary, GArray* cards) {
     }
     cs.universalPinState = mapPin(card.upin_state);
 
-    int gwIndex = (gwPrimary == 0xFFFF) ? -1 : (gwPrimary & 0xFF);
+    /* only an app of this card counts; another card's is mapped wrongly */
+    int gwIndex = (gwIndexOfSession == 0xFFFF || (gwIndexOfSession >> 8) != slot)
+                          ? -1
+                          : (gwIndexOfSession & 0xFF);
     for (guint i = 0; card.applications && i < card.applications->len; i++) {
         auto& app = g_array_index(card.applications, AppElement, i);
         aidl::AppStatus as{};
@@ -220,7 +244,78 @@ void RadioSim::onUpdatedResponseFunctions() {
     mExec.post([this] { refreshCardStatus(true); });
 }
 
+/* The GW (USIM, else SIM) app of a card: index, or -1 */
+static int gwAppOf(const QmiMessageUimGetCardStatusOutputCardStatusCardsElement& card) {
+    using App = QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2;
+    int sim = -1;
+    for (guint i = 0; card.applications && i < card.applications->len; i++) {
+        auto& app = g_array_index(card.applications, App, i);
+        if (app.state == QMI_UIM_CARD_APPLICATION_STATE_UNKNOWN) continue;
+        if (app.type == QMI_UIM_CARD_APPLICATION_TYPE_USIM) return i;
+        if (app.type == QMI_UIM_CARD_APPLICATION_TYPE_SIM && sim < 0) sim = i;
+    }
+    return sim;
+}
+
+static bool changeProvisioning(QmiUimSessionType session, bool activate, int slot, GArray* aid) {
+    g_autoptr(GError) err = nullptr;
+    auto* in = qmi_message_uim_change_provisioning_session_input_new();
+    qmi_message_uim_change_provisioning_session_input_set_session_change(in, session, activate,
+                                                                          nullptr);
+    if (activate)
+        qmi_message_uim_change_provisioning_session_input_set_application_information(
+                in, slot + 1, aid, nullptr);
+    auto out = QMI_SYNC(uim, change_provisioning_session, QmiModem::get().uim, in, &err);
+    qmi_message_uim_change_provisioning_session_input_unref(in);
+    LOG(INFO) << (activate ? "activate" : "deactivate") << " provisioning session " << session
+              << (activate ? " with slot " + std::to_string(slot + 1) + " app " + garrayToHex(aid)
+                           : std::string())
+              << ": " << (out ? "ok" : err->message);
+    return out != nullptr;
+}
+
+/*
+ * The modem puts GW apps on provisioning sessions by itself, not always the
+ * way the slots are mapped here (e.g. slot 2's USIM on the primary session
+ * when slot 1 is empty). Put this card's app on this slot's session the way
+ * Qualcomm's RIL does: take it off the other session, clear this session of
+ * another card's app, then activate it here. Tried a few times per card.
+ */
+bool RadioSim::provision(guint16 gw1, guint16 gw2, GArray* cards) {
+    using Card = QmiMessageUimGetCardStatusOutputCardStatusCardsElement;
+    using App = QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2;
+    const int me = slot();
+    const guint16 mine = me == 0 ? gw1 : gw2;
+    const guint16 other = me == 0 ? gw2 : gw1;
+    const auto otherSession = me == 0 ? QMI_UIM_SESSION_TYPE_SECONDARY_GW_PROVISIONING
+                                      : QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+    if (!cards || static_cast<int>(cards->len) <= me ||
+        g_array_index(cards, Card, me).card_state != QMI_UIM_CARD_STATE_PRESENT) {
+        mProvisionAttempts = 0;
+        return false;
+    }
+    if (mine != 0xFFFF && (mine >> 8) == me) {
+        mProvisionAttempts = 0;
+        return false;
+    }
+    auto& card = g_array_index(cards, Card, me);
+    int app = gwAppOf(card);
+    if (app < 0 || mProvisionAttempts >= 3) return false;
+    mProvisionAttempts++;
+    GArray* aid = g_array_index(card.applications, App, app).application_identifier_value;
+    LOG(INFO) << "slot " << me + 1 << ": GW app " << app << " not on its session (primary 0x"
+              << std::hex << gw1 << ", secondary 0x" << gw2 << std::dec << "), attempt "
+              << mProvisionAttempts;
+    if (other != 0xFFFF && (other >> 8) == me) changeProvisioning(otherSession, false, me, nullptr);
+    if (mine != 0xFFFF) changeProvisioning(gwSession(), false, me, nullptr);
+    changeProvisioning(gwSession(), true, me, aid);
+    return true;
+}
+
 void RadioSim::refreshCardStatus(bool notify) {
+    /* both slots read and change the one UIM's sessions: one at a time */
+    static std::mutex uimLock;
+    std::unique_lock lk(uimLock);
     auto& m = QmiModem::get();
     g_autoptr(GError) err = nullptr;
     auto out = QMI_SYNC(uim, get_card_status, m.uim, nullptr, &err);
@@ -232,34 +327,62 @@ void RadioSim::refreshCardStatus(bool notify) {
     GArray* cards = nullptr;
     qmi_message_uim_get_card_status_output_get_card_status(out.get(), &gw1, &x1, &gw2, &x2,
                                                             &cards, nullptr);
+    if (provision(gw1, gw2, cards)) {
+        /* the modem switches sessions in the background; its card status
+         * indication refreshes again once it is done */
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        g_clear_error(&err);
+        auto again = QMI_SYNC(uim, get_card_status, m.uim, nullptr, &err);
+        if (again) {
+            out = std::move(again);
+            cards = nullptr;
+            qmi_message_uim_get_card_status_output_get_card_status(out.get(), &gw1, &x1, &gw2,
+                                                                    &x2, &cards, nullptr);
+        }
+    }
+    /*
+     * Only subscriptions with a card stand by (both while there is no card
+     * at all, for emergency calls on either).
+     */
+    {
+        using Card = QmiMessageUimGetCardStatusOutputCardStatusCardsElement;
+        uint64_t mask = 0;
+        for (int i = 0; cards && i < static_cast<int>(cards->len) && i < QmiModem::kSubs; i++)
+            if (g_array_index(cards, Card, i).card_state == QMI_UIM_CARD_STATE_PRESENT)
+                mask |= 1u << i;
+        m.setActiveSubscriptions(mask ? mask : 3);
+    }
     auto snap = buildSnapshot<QmiMessageUimGetCardStatusOutputCardStatusCardsElement,
                               QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2>(
-            gw1, cards);
+            slot() == 0 ? gw1 : gw2, cards, slot());
+    lk.unlock();
 
-    if (snap.card.cardState == aidl::CardStatus::STATE_PRESENT && State::get().sim().card.iccid.empty()) {
+    auto& state = State::get(slot());
+    if (snap.card.cardState == aidl::CardStatus::STATE_PRESENT && state.sim().card.iccid.empty()) {
         std::string iccid = readIccid();
         if (iccid.empty()) {
             g_autoptr(GError) e2 = nullptr;
-            auto idOut = QMI_SYNC(dms, uim_get_iccid, m.dms, nullptr, &e2);
+            auto idOut = QMI_SYNC(dms, uim_get_iccid, m.sub(slot()).dms, nullptr, &e2);
             const gchar* id = nullptr;
             if (idOut && qmi_message_dms_uim_get_iccid_output_get_iccid(idOut.get(), &id, nullptr) &&
                 id)
                 iccid = id;
         }
         if (!iccid.empty()) {
-            LOG(INFO) << "ICCID read (" << iccid.size() << " digits)";
+            LOG(INFO) << "slot " << slot() + 1 << " ICCID read (" << iccid.size() << " digits)";
             snap.card.iccid = iccid;
             setIccid(iccid);
         } else {
-            LOG(WARNING) << "ICCID not readable";
+            LOG(WARNING) << "slot " << slot() + 1 << " ICCID not readable";
         }
     }
-    State::get().setSim(snap);
-    LOG(INFO) << "card state " << snap.card.cardState << ", " << snap.card.applications.size()
-              << " apps, gw index " << snap.card.gsmUmtsSubscriptionAppIndex;
+    state.setSim(snap);
+    LOG(INFO) << "slot " << slot() + 1 << " card state " << snap.card.cardState << ", "
+              << snap.card.applications.size() << " apps, gw index "
+              << snap.card.gsmUmtsSubscriptionAppIndex;
     if (notify) {
         indicate()->simStatusChanged(RadioIndicationType::UNSOLICITED);
-        State::get().notifySimChanged();
+        state.notifySimChanged();
     }
 }
 
@@ -272,7 +395,7 @@ ScopedAStatus RadioSim::getIccCardStatus(int32_t serial) {
             return;
         }
         refreshCardStatus(false);
-        auto snap = State::get().sim();
+        auto snap = State::get(slot()).sim();
         if (!snap.valid) {
             respond()->getIccCardStatusResponse(errorResponse(serial, RadioError::INTERNAL_ERR),
                                                 {});
@@ -289,7 +412,8 @@ ScopedAStatus RadioSim::getImsiForApp(int32_t serial, const std::string& aid) {
         std::string imsi = readImsi();
         if (imsi.empty()) {
             g_autoptr(GError) err = nullptr;
-            auto out = QMI_SYNC(dms, uim_get_imsi, QmiModem::get().dms, nullptr, &err);
+            auto out = QMI_SYNC(dms, uim_get_imsi, QmiModem::get().sub(slot()).dms, nullptr,
+                                &err);
             const gchar* i = nullptr;
             if (out && qmi_message_dms_uim_get_imsi_output_get_imsi(out.get(), &i, nullptr) && i)
                 imsi = i;
@@ -305,16 +429,16 @@ ScopedAStatus RadioSim::getImsiForApp(int32_t serial, const std::string& aid) {
 }
 
 /* Session for an ICC IO request: card level, the GW provisioning app, or another app. */
-static void sessionFor(const std::string& aid, QmiUimSessionType* type, GArray** aidArray) {
-    auto gwAid = State::get().sim().gwAidHex;
+void RadioSim::sessionFor(const std::string& aid, QmiUimSessionType* type, GArray** aidArray) {
+    auto gwAid = State::get(slot()).sim().gwAidHex;
     if (aid.empty()) {
-        *type = QMI_UIM_SESSION_TYPE_CARD_SLOT_1;
+        *type = cardSession();
         *aidArray = g_array_new(FALSE, FALSE, 1);
     } else if (strcasecmp(aid.c_str(), gwAid.c_str()) == 0) {
-        *type = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+        *type = gwSession();
         *aidArray = g_array_new(FALSE, FALSE, 1);
     } else {
-        *type = QMI_UIM_SESSION_TYPE_NONPROVISIONING_SLOT_1;
+        *type = nonProvSession();
         *aidArray = hexToGArray(aid);
     }
 }
@@ -324,13 +448,13 @@ static aidl::IccIoResult ioError(guint8 sw1 = 0x6A, guint8 sw2 = 0x82) {
 }
 
 /* One APDU on the card's basic channel; the response ends with SW1 SW2. */
-static bool sendApdu(const std::vector<uint8_t>& apdu, std::vector<uint8_t>* resp) {
+bool RadioSim::sendApdu(const std::vector<uint8_t>& apdu, std::vector<uint8_t>* resp) {
     auto& m = QmiModem::get();
     g_autoptr(GError) err = nullptr;
     g_autoptr(GArray) arr = g_array_sized_new(FALSE, FALSE, 1, apdu.size());
     g_array_append_vals(arr, apdu.data(), apdu.size());
     auto* in = qmi_message_uim_send_apdu_input_new();
-    qmi_message_uim_send_apdu_input_set_slot(in, 1, nullptr);
+    qmi_message_uim_send_apdu_input_set_slot(in, slot() + 1, nullptr);
     qmi_message_uim_send_apdu_input_set_apdu(in, arr, nullptr);
     auto out = QMI_SYNC(uim, send_apdu, m.uim, in, &err);
     qmi_message_uim_send_apdu_input_unref(in);
@@ -349,7 +473,7 @@ static bool sendApdu(const std::vector<uint8_t>& apdu, std::vector<uint8_t>* res
  * modem's toolkit layer passes it to the card (CAT SEND ENVELOPE, raw), the
  * way Qualcomm's own RIL does; the modem refuses ENVELOPE APDUs from the AP.
  */
-static bool sendEnvelopeCat(const std::vector<uint8_t>& data, aidl::IccIoResult* r) {
+static bool sendEnvelopeCat(int slot, const std::vector<uint8_t>& data, aidl::IccIoResult* r) {
     constexpr guint16 kCatSendEnvelope = 0x0022;
     constexpr uint16_t kEnvelopeUnknown = 0x05; /* what qcril sends for every type */
     if (data.size() > 258) return false;
@@ -358,8 +482,10 @@ static bool sendEnvelopeCat(const std::vector<uint8_t>& data, aidl::IccIoResult*
                              static_cast<uint8_t>(data.size() >> 8)};
     env.insert(env.end(), data.begin(), data.end());
     g_autoptr(GError) err = nullptr;
-    QmiMessage* resp = QmiModem::get().rawServiceCommand(QMI_SERVICE_CAT2, kCatSendEnvelope,
-                                                         {{0x01, env}, {0x10, {0x01}}}, &err);
+    /* TLV 0x10 was 1 with the one slot: taken to be the card's slot (1-based) */
+    QmiMessage* resp = QmiModem::get().rawServiceCommand(
+            QMI_SERVICE_CAT2, kCatSendEnvelope,
+            {{0x01, env}, {0x10, {static_cast<uint8_t>(slot + 1)}}}, &err);
     if (!resp) {
         LOG(WARNING) << "cat send envelope: " << (err ? err->message : "failed");
         return false;
@@ -390,7 +516,7 @@ ScopedAStatus RadioSim::sendEnvelopeWithStatus(int32_t serial, const std::string
     mExec.post([this, serial, contents] {
         auto data = hexToBytes(contents);
         aidl::IccIoResult r{.sw1 = 0x6F, .sw2 = 0x00, .simResponse = ""};
-        if (sendEnvelopeCat(data, &r)) {
+        if (sendEnvelopeCat(slot(), data, &r)) {
             LOG(INFO) << "envelope via CAT: sw " << std::hex << int(r.sw1) << " " << int(r.sw2)
                       << std::dec << ", " << r.simResponse.size() / 2 << " bytes";
             /* 90/91/9E/9F: the card answered (its verdict is in the data) */
@@ -450,8 +576,8 @@ ScopedAStatus RadioSim::requestIccSimAuthentication(int32_t serial, int32_t auth
         QmiUimSessionType st;
         g_autoptr(GArray) aidArr = nullptr;
         sessionFor(aid, &st, &aidArr);
-        if (st == QMI_UIM_SESSION_TYPE_CARD_SLOT_1) st = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
-        const bool isim = st == QMI_UIM_SESSION_TYPE_NONPROVISIONING_SLOT_1;
+        if (st == cardSession()) st = gwSession();
+        const bool isim = st == nonProvSession();
         guint8 context = authContext == kAuthTypeEapSim ? kAuthContextGsm
                          : isim                         ? kAuthContextImsAka
                                                         : kAuthContext3g;
@@ -613,7 +739,7 @@ RadioSim::PinResult RadioSim::pinResult(bool success, GError* err, int left, boo
     }
     if (r.retries < 0 || r.error != RadioError::PASSWORD_INCORRECT) {
         refreshCardStatus(false);
-        auto snap = State::get().sim();
+        auto snap = State::get(slot()).sim();
         int fromCard = puk ? snap.puk1Retries : snap.pin1Retries;
         if (r.retries < 0) r.retries = fromCard;
     }
@@ -626,8 +752,7 @@ ScopedAStatus RadioSim::supplyIccPinForApp(int32_t serial, const std::string& pi
     mExec.post([this, serial, pin] {
         auto* in = qmi_message_uim_verify_pin_input_new();
         g_autoptr(GArray) aidArr = g_array_new(FALSE, FALSE, 1);
-        qmi_message_uim_verify_pin_input_set_session(
-                in, QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING, aidArr, nullptr);
+        qmi_message_uim_verify_pin_input_set_session(in, gwSession(), aidArr, nullptr);
         qmi_message_uim_verify_pin_input_set_info(in, QMI_UIM_PIN_ID_PIN1, pin.c_str(), nullptr);
         g_autoptr(GError) err = nullptr;
         /* keep the raw output: retries are reported on failure too */
@@ -664,8 +789,7 @@ ScopedAStatus RadioSim::supplyIccPukForApp(int32_t serial, const std::string& pu
     mExec.post([this, serial, puk, pin] {
         auto* in = qmi_message_uim_unblock_pin_input_new();
         g_autoptr(GArray) aidArr = g_array_new(FALSE, FALSE, 1);
-        qmi_message_uim_unblock_pin_input_set_session(
-                in, QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING, aidArr, nullptr);
+        qmi_message_uim_unblock_pin_input_set_session(in, gwSession(), aidArr, nullptr);
         qmi_message_uim_unblock_pin_input_set_info(in, QMI_UIM_PIN_ID_PIN1, puk.c_str(),
                                                    pin.c_str(), nullptr);
         g_autoptr(GError) err = nullptr;
@@ -704,7 +828,7 @@ ScopedAStatus RadioSim::getFacilityLockForApp(int32_t serial, const std::string&
     mExec.post([this, serial, facility] {
         int locked = 0;
         if (facility == "SC") {
-            auto snap = State::get().sim();
+            auto snap = State::get(slot()).sim();
             int idx = snap.card.gsmUmtsSubscriptionAppIndex;
             if (idx >= 0 && idx < static_cast<int>(snap.card.applications.size())) {
                 auto pin = snap.card.applications[idx].pin1;

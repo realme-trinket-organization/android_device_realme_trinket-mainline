@@ -11,3 +11,7 @@ vendor.sensors.backends=iio
 
 # Swap
 persist.sys.zram_enabled=1
+
+# Telephony
+# Dual SIM dual standby: the modem runs both subscriptions
+persist.radio.multisim.config=dsds

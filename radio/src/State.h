@@ -1,5 +1,5 @@
 /*
- * State shared between the radio HAL interfaces.
+ * State shared between the radio HAL interfaces of one slot.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -24,7 +24,8 @@ struct SimSnapshot {
 
 class State {
   public:
-    static State& get();
+    /* slot: 0-based (physical slot / subscription) */
+    static State& get(int slot);
 
     SimSnapshot sim() const;
     void setSim(const SimSnapshot& s);

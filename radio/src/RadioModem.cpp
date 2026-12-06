@@ -8,6 +8,7 @@
 #include "RadioModem.h"
 
 #include <atomic>
+#include <mutex>
 
 #include <libminradio/debug.h>
 #include <libminradio/response.h>
@@ -32,15 +33,20 @@ RadioModem::RadioModem(std::shared_ptr<::android::hardware::radio::minimal::Slot
                          RadioTechnology::HSPA, RadioTechnology::HSPAP, RadioTechnology::LTE}}) {}
 
 /*
- * Last radio state this HAL set (or -1 before the first SET_OPERATING_MODE).
- * The modem keeps answering the previous mode for a moment after a set, so
- * querying it right after (e.g. onUpdatedResponseFunctions queued behind a
- * setRadioPower) produced stale indications that contradicted the request.
+ * Last radio state this HAL set per slot (or -1 before the first
+ * SET_OPERATING_MODE). The modem keeps answering the previous mode for a
+ * moment after a set, so querying it right after (e.g.
+ * onUpdatedResponseFunctions queued behind a setRadioPower) produced stale
+ * indications that contradicted the request.
+ *
+ * The operating mode is one for both subscriptions: the modem is online
+ * while either slot wants its radio on, in low power only once neither does.
  */
-static std::atomic<int> gRadioState{-1};
+static std::mutex gRadioLock;
+static std::atomic<int> gRadioState[QmiModem::kSubs] = {-1, -1};
 
 aidl::RadioState RadioModem::currentRadioState() {
-    if (int st = gRadioState.load(); st >= 0) return static_cast<aidl::RadioState>(st);
+    if (int st = gRadioState[sub()].load(); st >= 0) return static_cast<aidl::RadioState>(st);
     g_autoptr(GError) err = nullptr;
     auto out = QMI_SYNC(dms, get_operating_mode, QmiModem::get().dms, nullptr, &err);
     QmiDmsOperatingMode mode = QMI_DMS_OPERATING_MODE_UNKNOWN;
@@ -62,17 +68,20 @@ ScopedAStatus RadioModem::getImei(int32_t serial) {
     LOG_CALL;
     mExec.post([this, serial] {
         g_autoptr(GError) err = nullptr;
-        auto out = QMI_SYNC(dms, get_ids, QmiModem::get().dms, nullptr, &err);
+        /* each subscription's DMS client answers with that subscription's IMEI */
+        auto out = QMI_SYNC(dms, get_ids, QmiModem::get().sub(sub()).dms, nullptr, &err);
         const gchar *imei = nullptr, *svn = nullptr;
         if (!out || !qmi_message_dms_get_ids_output_get_imei(out.get(), &imei, nullptr)) {
-            LOG(ERROR) << "get_ids: " << (err ? err->message : "no IMEI");
+            LOG(ERROR) << "get_ids (slot " << sub() + 1
+                       << "): " << (err ? err->message : "no IMEI");
             respond()->getImeiResponse(errorResponse(serial, RadioError::INTERNAL_ERR),
                                        std::nullopt);
             return;
         }
         qmi_message_dms_get_ids_output_get_imei_software_version(out.get(), &svn, nullptr);
         aidl::ImeiInfo info{
-                .type = aidl::ImeiInfo::ImeiType::PRIMARY,
+                .type = sub() == 0 ? aidl::ImeiInfo::ImeiType::PRIMARY
+                                   : aidl::ImeiInfo::ImeiType::SECONDARY,
                 .imei = imei ? imei : "",
                 .svn = svn ? svn : "00",
         };
@@ -101,32 +110,57 @@ ScopedAStatus RadioModem::setRadioPower(int32_t serial, bool powerOn, bool forEm
                                         bool preferredForEmergencyCall) {
     LOG_CALL << powerOn << " " << forEmergencyCall << " " << preferredForEmergencyCall;
     mExec.post([this, serial, powerOn] {
-        auto* in = qmi_message_dms_set_operating_mode_input_new();
-        qmi_message_dms_set_operating_mode_input_set_mode(
-                in, powerOn ? QMI_DMS_OPERATING_MODE_ONLINE : QMI_DMS_OPERATING_MODE_LOW_POWER,
-                nullptr);
-        g_autoptr(GError) err = nullptr;
-        auto out = QMI_SYNC(dms, set_operating_mode, QmiModem::get().dms, in, &err);
-        qmi_message_dms_set_operating_mode_input_unref(in);
-        if (!out) {
-            LOG(ERROR) << "set_operating_mode(" << powerOn << "): " << err->message;
-            /* "no effect" means it is already in that mode */
-            if (!g_error_matches(err, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_NO_EFFECT)) {
-                respond()->setRadioPowerResponse(errorResponse(serial, RadioError::INTERNAL_ERR));
-                return;
+        const int me = sub();
+        bool online = powerOn;
+        {
+            std::lock_guard lk(gRadioLock);
+            for (int i = 0; i < QmiModem::kSubs; i++)
+                if (i != me && gRadioState[i] == static_cast<int>(aidl::RadioState::ON))
+                    online = true;
+            auto* in = qmi_message_dms_set_operating_mode_input_new();
+            qmi_message_dms_set_operating_mode_input_set_mode(
+                    in, online ? QMI_DMS_OPERATING_MODE_ONLINE : QMI_DMS_OPERATING_MODE_LOW_POWER,
+                    nullptr);
+            g_autoptr(GError) err = nullptr;
+            auto out = QMI_SYNC(dms, set_operating_mode, QmiModem::get().dms, in, &err);
+            qmi_message_dms_set_operating_mode_input_unref(in);
+            if (!out) {
+                LOG(ERROR) << "set_operating_mode(" << online << ") for slot " << me + 1 << ": "
+                           << err->message;
+                /* "no effect" means it is already in that mode */
+                if (!g_error_matches(err, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_NO_EFFECT)) {
+                    respond()->setRadioPowerResponse(
+                            errorResponse(serial, RadioError::INTERNAL_ERR));
+                    return;
+                }
             }
+            gRadioState[me] =
+                    static_cast<int>(powerOn ? aidl::RadioState::ON : aidl::RadioState::OFF);
         }
-        gRadioState = static_cast<int>(powerOn ? aidl::RadioState::ON : aidl::RadioState::OFF);
+        LOG(INFO) << "slot " << me + 1 << " radio " << (powerOn ? "on" : "off") << ", modem "
+                  << (online ? "online" : "low power");
         respond()->setRadioPowerResponse(noError(serial));
         /*
          * Report what was requested: right after SET_OPERATING_MODE the
          * modem still answers the old mode for a moment, and reporting
          * ON after a LOW_POWER request left the framework believing the
          * radio was on while the modem sat in low-power (never searched).
+         * The other slot keeping the modem online does not turn this
+         * slot's radio on.
          */
         indicate()->radioStateChanged(RadioIndicationType::UNSOLICITED,
                                       powerOn ? aidl::RadioState::ON : aidl::RadioState::OFF);
     });
+    return ok();
+}
+
+/*
+ * Telephony turns a logical modem off when the user disables a SIM. Both
+ * subscriptions share the one modem here; standing by follows the cards.
+ */
+ScopedAStatus RadioModem::enableModem(int32_t serial, bool on) {
+    LOG_CALL_IGNORED << on;
+    respond()->enableModemResponse(noError(serial));
     return ok();
 }
 

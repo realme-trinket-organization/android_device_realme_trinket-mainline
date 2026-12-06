@@ -88,6 +88,8 @@ class QmiModem {
 
     /* One more client of a service on the QMUX port (null on failure). */
     QmiClient* allocateExtra(QmiService service) { return allocate(service, false); }
+    /* Give a client's CID back to the modem and clear the pointer. */
+    void release(QmiClient** client);
 
     /*
      * Request with raw TLVs, for messages libqmi does not describe. Returns
@@ -105,6 +107,21 @@ class QmiModem {
     QmiMessage* rawServiceCommand(QmiService service, guint16 messageId, const RawTlvs& tlvs,
                                   GError** error, guint timeoutSec = 10);
 
+    /*
+     * Bind a client of a subscription-aware service (NAS, VOICE, WMS, DMS,
+     * WDS) to subscription 0 (primary) or 1 (secondary). Unbound clients
+     * act on the primary one.
+     */
+    bool bindSubscription(QmiClient* client, int sub);
+
+    /*
+     * Dual standby (NAS 0x004B, global): which subscriptions stand by
+     * (bit 0 primary, bit 1 secondary) and which one carries data.
+     * The mask is only sent when it changed.
+     */
+    bool setActiveSubscriptions(uint64_t mask);
+    bool setDefaultDataSubscription(int sub);
+
     QmiClientDms* dms = nullptr;
     QmiClientNas* nas = nullptr;
     QmiClientUim* uim = nullptr;
@@ -116,14 +133,35 @@ class QmiModem {
     /* DPM OPEN_PORT (DATA5_CNTL + hw data endpoint) done */
     std::atomic<bool> dpmPortOpen = false;
 
+    /*
+     * DSDS: the clients of each subscription. Subscription 0 is the set
+     * above; subscription 1 has its own, bound to the secondary
+     * subscription (members stay null when the modem refused them).
+     */
+    static constexpr int kSubs = 2;
+    struct Subscription {
+        QmiClientDms* dms = nullptr;
+        QmiClientNas* nas = nullptr;
+        QmiClientWms* wms = nullptr;
+        QmiClientVoice* voice = nullptr;
+        QmiClientWds* wds = nullptr;
+        /* the modem's voice system id (ADSP voice session) of this subscription */
+        uint32_t vsid = 0;
+    };
+    const Subscription& sub(int i) const { return mSubs[i < 0 || i >= kSubs ? 0 : i]; }
+
   private:
     QmiModem() = default;
     void glibThread();
     bool connectOnce();
     QmiClient* allocate(QmiService service, bool required);
     QmiClient* allocateOn(QmiDevice* device, QmiService service, bool required);
+    void setupSubscriptions();
     bool openQmuxPort();
     void closeQmux();
+    Subscription mSubs[kSubs];
+    std::mutex mStandbyLock;
+    uint64_t mActiveMask = 0; /* last mask sent, 0: none yet */
 
     GMainContext* mContext = nullptr;
     GMainLoop* mLoop = nullptr;
@@ -184,6 +222,11 @@ QmiOut<Out> qmiSync(C* client,
     ::oneplus2::radio::qmiSync(client, qmi_client_##svc##_##op, qmi_client_##svc##_##op##_finish,  \
                              qmi_message_##svc##_##op##_output_get_result,                       \
                              qmi_message_##svc##_##op##_output_unref, input, errp)
+
+/* HAL slot (SlotContext index, 1-based) -> subscription / physical slot (0-based) */
+inline int subForSlot(unsigned slotIndex) {
+    return slotIndex >= 1 && slotIndex <= QmiModem::kSubs ? static_cast<int>(slotIndex) - 1 : 0;
+}
 
 /* Small helpers */
 std::string bytesToHex(const uint8_t* data, size_t len);

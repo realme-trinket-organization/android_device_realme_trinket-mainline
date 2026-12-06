@@ -39,9 +39,13 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
   private:
     /*
      * One PDN per slot: each has its own WDS client (a client carries one
-     * call) bound to its own QMAP mux id and rmnet link.
+     * call) bound to its own QMAP mux id and rmnet link. ("Slots" are PDN
+     * slots of this SIM slot's subscription; the second subscription's get
+     * mux ids and rmnet links of their own, after the first one's.)
      */
     static constexpr int kSlots = 4;
+    int sub() const { return subForSlot(mContext->getSlotIndex()); }
+    QmiClientWds* subWds() const { return QmiModem::get().sub(sub()).wds; }
     struct Slot {
         QmiClientWds* wds = nullptr;
         bool bound = false;
@@ -81,7 +85,6 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
     void dropCall(int32_t cid, bool notify);
 
     SerialExecutor mExec{"qmiril-data"};
-    bool mDataPathReady = false;
     std::array<Slot, kSlots> mSlots;
     std::mutex mCallLock;
     std::map<int32_t, Call> mCalls; /* cid -> call */

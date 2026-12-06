@@ -52,34 +52,49 @@ static void main() {
     ABinderProcess_setThreadPoolMaxThreadCount(4);
     ABinderProcess_startThreadPool();
 
-    auto slot = std::make_shared<SlotContext>(1);
     auto config = ndk::SharedRefBase::make<RadioConfig>();
     gHals.push_back(config);
     CHECK_EQ(AServiceManager_addService(config->asBinder().get(),
                                         (RadioConfig::descriptor + "/default"s).c_str()),
              STATUS_OK);
 
-    auto sim = publish<RadioSim>("slot1", slot);
-    auto modem = publish<RadioModem>("slot1", slot);
-    auto network = publish<RadioNetwork>("slot1", slot);
-    auto data = publish<RadioData>("slot1", slot);
-    auto messaging = publish<RadioMessaging>("slot1", slot);
-    auto voice = publish<RadioVoice>("slot1", slot);
-    {
-        const auto instance = RadioIms::descriptor + "/slot1"s;
+    /* Dual SIM dual standby: HAL slot N is physical SIM slot N and modem subscription N-1. */
+    struct Slot {
+        std::shared_ptr<SlotContext> context;
+        std::shared_ptr<RadioSim> sim;
+        std::shared_ptr<RadioModem> modem;
+        std::shared_ptr<RadioNetwork> network;
+        std::shared_ptr<RadioData> data;
+        std::shared_ptr<RadioMessaging> messaging;
+        std::shared_ptr<RadioVoice> voice;
+    };
+    std::vector<Slot> slots;
+    for (unsigned index = 1; index <= QmiModem::kSubs; index++) {
+        const std::string name = "slot" + std::to_string(index);
+        Slot s;
+        s.context = std::make_shared<SlotContext>(index);
+        s.sim = publish<RadioSim>(name, s.context);
+        s.modem = publish<RadioModem>(name, s.context);
+        s.network = publish<RadioNetwork>(name, s.context);
+        s.data = publish<RadioData>(name, s.context);
+        s.messaging = publish<RadioMessaging>(name, s.context);
+        s.voice = publish<RadioVoice>(name, s.context);
+        const auto instance = RadioIms::descriptor + "/"s + name;
         if (AServiceManager_isDeclared(instance.c_str())) {
             auto ims = ndk::SharedRefBase::make<RadioIms>();
             gHals.push_back(ims);
             CHECK_EQ(AServiceManager_addService(ims->asBinder().get(), instance.c_str()), STATUS_OK);
             LOG(INFO) << "published " << instance;
         }
+        slots.push_back(std::move(s));
     }
 
     auto& qmi = QmiModem::get();
-    qmi.onReady([=] {
+    qmi.onReady([slots] {
         auto& q = QmiModem::get();
         /* Runs on the connect thread: synchronous QMI calls are fine here. */
-        if (sim) {
+        /* One UIM client for both cards: its card status covers both slots. */
+        {
             g_autoptr(GError) err = nullptr;
             auto* in = qmi_message_uim_register_events_input_new();
             qmi_message_uim_register_events_input_set_event_registration_mask(
@@ -87,16 +102,22 @@ static void main() {
             auto out = QMI_SYNC(uim, register_events, q.uim, in, &err);
             qmi_message_uim_register_events_input_unref(in);
             if (!out) LOG(WARNING) << "uim register_events: " << err->message;
+            std::vector<std::shared_ptr<RadioSim>> sims;
+            for (auto& s : slots)
+                if (s.sim) sims.push_back(s.sim);
             q.onIndication<QmiIndicationUimCardStatusOutput>(
-                    QMI_CLIENT(q.uim), "card-status",
-                    [sim](QmiIndicationUimCardStatusOutput*) { sim->postRefresh(); });
-            sim->refreshCardStatus(false);
+                    QMI_CLIENT(q.uim), "card-status", [sims](QmiIndicationUimCardStatusOutput*) {
+                        for (auto& sim : sims) sim->postRefresh();
+                    });
         }
-        if (network) network->setupIndications();
-        if (messaging) messaging->setupIndications();
-        if (voice) voice->setupIndications();
-        if (data) data->setupIndications();
-        slot->setConnected();
+        for (auto& s : slots) {
+            if (s.sim) s.sim->refreshCardStatus(false);
+            if (s.network) s.network->setupIndications();
+            if (s.messaging) s.messaging->setupIndications();
+            if (s.voice) s.voice->setupIndications();
+            if (s.data) s.data->setupIndications();
+        }
+        for (auto& s : slots) s.context->setConnected();
         LOG(INFO) << "radio HAL connected to the modem";
     });
     qmi.start();

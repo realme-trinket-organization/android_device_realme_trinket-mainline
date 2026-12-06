@@ -47,12 +47,16 @@ static RadioTechnology mapRat(QmiNasRadioInterface rat) {
 
 void RadioNetwork::setupIndications() {
     auto& m = QmiModem::get();
+    if (!nas()) {
+        LOG(ERROR) << "no NAS client for slot " << sub() + 1 << ", network unavailable";
+        return;
+    }
     g_autoptr(GError) err = nullptr;
 
     auto* in = qmi_message_nas_register_indications_input_new();
     qmi_message_nas_register_indications_input_set_serving_system_events(in, TRUE, nullptr);
     qmi_message_nas_register_indications_input_set_signal_info(in, TRUE, nullptr);
-    auto out = QMI_SYNC(nas, register_indications, m.nas, in, &err);
+    auto out = QMI_SYNC(nas, register_indications, nas(), in, &err);
     qmi_message_nas_register_indications_input_unref(in);
     if (!out) LOG(WARNING) << "nas register_indications: " << err->message;
 
@@ -65,16 +69,16 @@ void RadioNetwork::setupIndications() {
     g_autoptr(GArray) rsrp = g_array_new(FALSE, FALSE, sizeof(gint16));
     for (gint16 v : {-128, -118, -108, -98, -88}) g_array_append_val(rsrp, v);
     qmi_message_nas_config_signal_info_input_set_rsrp_threshold(cfg, rsrp, nullptr);
-    auto cfgOut = QMI_SYNC(nas, config_signal_info, m.nas, cfg, &err);
+    auto cfgOut = QMI_SYNC(nas, config_signal_info, nas(), cfg, &err);
     qmi_message_nas_config_signal_info_input_unref(cfg);
     if (!cfgOut) LOG(WARNING) << "nas config_signal_info: " << err->message;
 
     m.onIndication<QmiIndicationNasServingSystemOutput>(
-            QMI_CLIENT(m.nas), "serving-system", [this](QmiIndicationNasServingSystemOutput*) {
+            QMI_CLIENT(nas()), "serving-system", [this](QmiIndicationNasServingSystemOutput*) {
                 indicate()->networkStateChanged(RadioIndicationType::UNSOLICITED);
             });
     m.onIndication<QmiIndicationNasSignalInfoOutput>(
-            QMI_CLIENT(m.nas), "signal-info", [this](QmiIndicationNasSignalInfoOutput*) {
+            QMI_CLIENT(nas()), "signal-info", [this](QmiIndicationNasSignalInfoOutput*) {
                 mExec.post([this] {
                     indicate()->currentSignalStrength(RadioIndicationType::UNSOLICITED,
                                                       querySignal());
@@ -86,7 +90,7 @@ void RadioNetwork::setupIndications() {
 RadioNetwork::Serving RadioNetwork::queryServing() {
     Serving s;
     g_autoptr(GError) err = nullptr;
-    auto out = QMI_SYNC(nas, get_serving_system, QmiModem::get().nas, nullptr, &err);
+    auto out = QMI_SYNC(nas, get_serving_system, nas(), nullptr, &err);
     if (!out) {
         LOG(ERROR) << "get_serving_system: " << err->message;
         return s;
@@ -126,7 +130,7 @@ RadioNetwork::Serving RadioNetwork::queryServing() {
         s.tac = tac;
     if (s.rat == QMI_NAS_RADIO_INTERFACE_LTE) {
         g_clear_error(&err);
-        auto info = QMI_SYNC(nas, get_system_info, QmiModem::get().nas, nullptr, &err);
+        auto info = QMI_SYNC(nas, get_system_info, nas(), nullptr, &err);
         gboolean vops = FALSE;
         if (info && qmi_message_nas_get_system_info_output_get_ims_voice_support(info.get(), &vops,
                                                                                  nullptr))
@@ -265,7 +269,7 @@ ScopedAStatus RadioNetwork::getVoiceRadioTechnology(int32_t serial) {
 aidl::SignalStrength RadioNetwork::querySignal() {
     auto sig = minimal::structs::makeSignalStrength();
     g_autoptr(GError) err = nullptr;
-    auto out = QMI_SYNC(nas, get_signal_info, QmiModem::get().nas, nullptr, &err);
+    auto out = QMI_SYNC(nas, get_signal_info, nas(), nullptr, &err);
     if (!out) {
         LOG(WARNING) << "get_signal_info: " << err->message;
         return sig;
@@ -343,8 +347,7 @@ ScopedAStatus RadioNetwork::setAllowedNetworkTypesBitmap(int32_t serial, int32_t
                                                                                       nullptr);
             qmi_message_nas_set_system_selection_preference_input_set_change_duration(
                     in, QMI_NAS_CHANGE_DURATION_PERMANENT, nullptr);
-            auto out = QMI_SYNC(nas, set_system_selection_preference, QmiModem::get().nas, in,
-                                &err);
+            auto out = QMI_SYNC(nas, set_system_selection_preference, nas(), in, &err);
             qmi_message_nas_set_system_selection_preference_input_unref(in);
             if (!out) LOG(WARNING) << "nas set_system_selection_preference: " << err->message;
             else LOG(INFO) << "mode preference 0x" << std::hex << mode;

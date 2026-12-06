@@ -5,9 +5,9 @@
 
 namespace oneplus2::radio {
 
-State& State::get() {
-    static State instance;
-    return instance;
+State& State::get(int slot) {
+    static State instances[2];
+    return instances[slot == 1 ? 1 : 0];
 }
 
 SimSnapshot State::sim() const {
@@ -19,7 +19,11 @@ void State::setSim(const SimSnapshot& s) {
     std::lock_guard lk(mLock);
     std::string iccid = mSim.card.iccid;
     mSim = s;
-    if (mSim.card.iccid.empty()) mSim.card.iccid = iccid;
+    /* the ICCID is read once per card: keep it while the card stays, a
+     * card swapped in later is another one */
+    if (mSim.card.iccid.empty() &&
+        mSim.card.cardState == ::aidl::android::hardware::radio::sim::CardStatus::STATE_PRESENT)
+        mSim.card.iccid = iccid;
 }
 
 void State::setIccid(const std::string& iccid) {

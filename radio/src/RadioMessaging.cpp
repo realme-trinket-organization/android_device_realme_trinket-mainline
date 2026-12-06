@@ -34,8 +34,8 @@ static std::vector<uint8_t> toVector(GArray* a) {
 
 void RadioMessaging::setupIndications() {
     auto& m = QmiModem::get();
-    if (!m.wms) {
-        LOG(ERROR) << "no WMS client, SMS unavailable";
+    if (!wms()) {
+        LOG(ERROR) << "no WMS client for slot " << mContext->getSlotIndex() << ", SMS unavailable";
         return;
     }
     g_autoptr(GError) err = nullptr;
@@ -56,19 +56,19 @@ void RadioMessaging::setupIndications() {
         g_array_append_val(list, e);
     }
     qmi_message_wms_set_routes_input_set_route_list(routes, list, nullptr);
-    auto rOut = QMI_SYNC(wms, set_routes, m.wms, routes, &err);
+    auto rOut = QMI_SYNC(wms, set_routes, wms(), routes, &err);
     qmi_message_wms_set_routes_input_unref(routes);
     if (!rOut) LOG(WARNING) << "wms set_routes: " << err->message;
 
     g_clear_error(&err);
     auto* ev = qmi_message_wms_set_event_report_input_new();
     qmi_message_wms_set_event_report_input_set_new_mt_message_indicator(ev, TRUE, nullptr);
-    auto eOut = QMI_SYNC(wms, set_event_report, m.wms, ev, &err);
+    auto eOut = QMI_SYNC(wms, set_event_report, wms(), ev, &err);
     qmi_message_wms_set_event_report_input_unref(ev);
     if (!eOut) LOG(WARNING) << "wms set_event_report: " << err->message;
 
     m.onIndication<QmiIndicationWmsEventReportOutput>(
-            QMI_CLIENT(m.wms), "event-report", [this](QmiIndicationWmsEventReportOutput* out) {
+            QMI_CLIENT(wms()), "event-report", [this](QmiIndicationWmsEventReportOutput* out) {
                 QmiWmsAckIndicator ackInd;
                 guint32 transaction;
                 QmiWmsMessageFormat format;
@@ -103,12 +103,11 @@ void RadioMessaging::setupIndications() {
 }
 
 void RadioMessaging::readStored(QmiWmsStorageType storage, guint32 index) {
-    auto& m = QmiModem::get();
     g_autoptr(GError) err = nullptr;
     auto* in = qmi_message_wms_raw_read_input_new();
     qmi_message_wms_raw_read_input_set_message_memory_storage_id(in, storage, index, nullptr);
     qmi_message_wms_raw_read_input_set_message_mode(in, QMI_WMS_MESSAGE_MODE_GSM_WCDMA, nullptr);
-    auto out = QMI_SYNC(wms, raw_read, m.wms, in, &err);
+    auto out = QMI_SYNC(wms, raw_read, wms(), in, &err);
     qmi_message_wms_raw_read_input_unref(in);
     if (!out) {
         LOG(ERROR) << "wms raw_read " << index << ": " << err->message;
@@ -129,7 +128,7 @@ void RadioMessaging::readStored(QmiWmsStorageType storage, guint32 index) {
     qmi_message_wms_delete_input_set_memory_storage(del, storage, nullptr);
     qmi_message_wms_delete_input_set_memory_index(del, index, nullptr);
     qmi_message_wms_delete_input_set_message_mode(del, QMI_WMS_MESSAGE_MODE_GSM_WCDMA, nullptr);
-    auto dOut = QMI_SYNC(wms, delete, m.wms, del, &err);
+    auto dOut = QMI_SYNC(wms, delete, wms(), del, &err);
     qmi_message_wms_delete_input_unref(del);
     if (!dOut) LOG(WARNING) << "wms delete " << index << ": " << err->message;
 }
@@ -147,7 +146,7 @@ void RadioMessaging::ack(bool success) {
     qmi_message_wms_send_ack_input_set_information(in, transaction,
                                                    QMI_WMS_MESSAGE_PROTOCOL_WCDMA, success,
                                                    nullptr);
-    auto out = QMI_SYNC(wms, send_ack, QmiModem::get().wms, in, &err);
+    auto out = QMI_SYNC(wms, send_ack, wms(), in, &err);
     qmi_message_wms_send_ack_input_unref(in);
     if (!out) LOG(WARNING) << "wms send_ack: " << err->message;
 }
@@ -169,7 +168,7 @@ void RadioMessaging::doSend(int32_t serial, const aidlMsg::GsmSmsMessage& messag
     qmi_message_wms_raw_send_input_set_raw_message_data(
             in, QMI_WMS_MESSAGE_FORMAT_GSM_WCDMA_POINT_TO_POINT, raw, nullptr);
     g_autoptr(GError) err = nullptr;
-    auto out = qmiSync(QmiModem::get().wms, qmi_client_wms_raw_send,
+    auto out = qmiSync(wms(), qmi_client_wms_raw_send,
                        qmi_client_wms_raw_send_finish, qmi_message_wms_raw_send_output_get_result,
                        qmi_message_wms_raw_send_output_unref, in, &err, 60);
     qmi_message_wms_raw_send_input_unref(in);
@@ -231,8 +230,8 @@ Status RadioMessaging::getSmscAddress(int32_t serial) {
     LOG_CALL;
     mExec.post([this, serial] {
         g_autoptr(GError) err = nullptr;
-        QmiMessage* resp = QmiModem::get().rawCommand(QMI_CLIENT(QmiModem::get().wms),
-                                                      kWmsGetSmscAddress, {}, &err);
+        QmiMessage* resp =
+                QmiModem::get().rawCommand(QMI_CLIENT(wms()), kWmsGetSmscAddress, {}, &err);
         guint16 len = 0;
         const guint8* tlv = resp ? qmi_message_get_raw_tlv(resp, 0x01, &len) : nullptr;
         if (!tlv || len < 4 || len < 4 + tlv[3]) {
@@ -264,7 +263,7 @@ Status RadioMessaging::setSmscAddress(int32_t serial, const std::string& smsc) {
         std::string type = intl ? "145" : "129";
         g_autoptr(GError) err = nullptr;
         QmiMessage* resp = QmiModem::get().rawCommand(
-                QMI_CLIENT(QmiModem::get().wms), kWmsSetSmscAddress,
+                QMI_CLIENT(wms()), kWmsSetSmscAddress,
                 {{0x01, {digits.begin(), digits.end()}}, {0x10, {type.begin(), type.end()}}},
                 &err);
         if (!resp) LOG(WARNING) << "wms set smsc: " << (err ? err->message : "failed");

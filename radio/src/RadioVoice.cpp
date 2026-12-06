@@ -7,6 +7,8 @@
 
 #include "RadioVoice.h"
 
+#include <cstdio>
+
 #include <android-base/properties.h>
 #include <libminradio/debug.h>
 #include <libminradio/response.h>
@@ -89,20 +91,20 @@ static std::vector<aidlVoice::Call> buildCalls(GArray* info, GArray* numbers) {
 
 void RadioVoice::setupIndications() {
     auto& m = QmiModem::get();
-    if (!m.voice) {
-        LOG(ERROR) << "no VOICE client, calls unavailable";
+    if (!voice()) {
+        LOG(ERROR) << "no VOICE client for slot " << sub() + 1 << ", calls unavailable";
         return;
     }
     g_autoptr(GError) err = nullptr;
     auto* in = qmi_message_voice_indication_register_input_new();
     qmi_message_voice_indication_register_input_set_call_notification_events(in, TRUE, nullptr);
     qmi_message_voice_indication_register_input_set_ussd_notification_events(in, TRUE, nullptr);
-    auto out = QMI_SYNC(voice, indication_register, m.voice, in, &err);
+    auto out = QMI_SYNC(voice, indication_register, voice(), in, &err);
     qmi_message_voice_indication_register_input_unref(in);
     if (!out) LOG(WARNING) << "voice indication_register: " << err->message;
 
     m.onIndication<QmiIndicationVoiceAllCallStatusOutput>(
-            QMI_CLIENT(m.voice), "all-call-status",
+            QMI_CLIENT(voice()), "all-call-status",
             [this](QmiIndicationVoiceAllCallStatusOutput* o) {
                 GArray *info = nullptr, *numbers = nullptr;
                 qmi_indication_voice_all_call_status_output_get_call_information(o, &info, nullptr);
@@ -125,24 +127,43 @@ void RadioVoice::setupIndications() {
 
 /*
  * The call audio (the CS-Voice stream on the ADSP and its codec routes) is set
- * up by the vendor.call_audio service while this property is 1.
+ * up by the vendor.call_audio service while this property is 1. Either slot's
+ * call needs it; only one subscription has calls at a time (DSDS).
+ *
+ * vendor.qmiril.call_vsid names the voice system id of the subscription with
+ * the call (10C01000 primary, 10DC1000 secondary), which is the ADSP voice
+ * session the audio has to attach to. It is set before call_audio turns on.
  */
 void RadioVoice::updateCallAudio(const std::vector<aidlVoice::Call>& calls) {
+    static std::mutex lock;
+    static bool active[QmiModem::kSubs] = {};
+    static bool audioOn = false;
     bool on = false;
     for (auto& c : calls) {
         if (c.state == aidlVoice::Call::STATE_DIALING || c.state == aidlVoice::Call::STATE_ALERTING ||
             c.state == aidlVoice::Call::STATE_ACTIVE || c.state == aidlVoice::Call::STATE_HOLDING)
             on = true;
     }
-    if (on == mCallAudio) return;
-    mCallAudio = on;
-    LOG(INFO) << "call audio " << (on ? "on" : "off");
-    android::base::SetProperty("vendor.qmiril.call_audio", on ? "1" : "0");
+    std::lock_guard lk(lock);
+    if (on == active[sub()]) return;
+    active[sub()] = on;
+    if (on) {
+        char vsid[16];
+        snprintf(vsid, sizeof(vsid), "%08X", QmiModem::get().sub(sub()).vsid);
+        android::base::SetProperty("vendor.qmiril.call_vsid", vsid);
+        LOG(INFO) << "call on slot " << sub() + 1 << ", voice system id " << vsid;
+    }
+    bool any = false;
+    for (bool a : active) any |= a;
+    if (any == audioOn) return;
+    audioOn = any;
+    LOG(INFO) << "call audio " << (any ? "on" : "off");
+    android::base::SetProperty("vendor.qmiril.call_audio", any ? "1" : "0");
 }
 
 bool RadioVoice::queryCalls(std::vector<aidlVoice::Call>* calls) {
     g_autoptr(GError) err = nullptr;
-    auto out = QMI_SYNC(voice, get_all_call_info, QmiModem::get().voice, nullptr, &err);
+    auto out = QMI_SYNC(voice, get_all_call_info, voice(), nullptr, &err);
     if (!out) {
         LOG(ERROR) << "get_all_call_info: " << err->message;
         return false;
@@ -168,7 +189,7 @@ bool RadioVoice::dialNumber(const std::string& number) {
     g_autoptr(GError) err = nullptr;
     auto* in = qmi_message_voice_dial_call_input_new();
     qmi_message_voice_dial_call_input_set_calling_number(in, number.c_str(), nullptr);
-    auto out = QMI_SYNC(voice, dial_call, QmiModem::get().voice, in, &err);
+    auto out = QMI_SYNC(voice, dial_call, voice(), in, &err);
     qmi_message_voice_dial_call_input_unref(in);
     if (!out) {
         LOG(ERROR) << "dial_call: " << err->message;
@@ -181,7 +202,7 @@ bool RadioVoice::endCall(int id) {
     g_autoptr(GError) err = nullptr;
     auto* in = qmi_message_voice_end_call_input_new();
     qmi_message_voice_end_call_input_set_call_id(in, id, nullptr);
-    auto out = QMI_SYNC(voice, end_call, QmiModem::get().voice, in, &err);
+    auto out = QMI_SYNC(voice, end_call, voice(), in, &err);
     qmi_message_voice_end_call_input_unref(in);
     if (!out) LOG(ERROR) << "end_call " << id << ": " << err->message;
     return out != nullptr;
@@ -191,7 +212,7 @@ bool RadioVoice::manageCalls(QmiVoiceSupplementaryServiceType type) {
     g_autoptr(GError) err = nullptr;
     auto* in = qmi_message_voice_manage_calls_input_new();
     qmi_message_voice_manage_calls_input_set_service_type(in, type, nullptr);
-    auto out = QMI_SYNC(voice, manage_calls, QmiModem::get().voice, in, &err);
+    auto out = QMI_SYNC(voice, manage_calls, voice(), in, &err);
     qmi_message_voice_manage_calls_input_unref(in);
     if (!out) LOG(ERROR) << "manage_calls " << type << ": " << err->message;
     return out != nullptr;
@@ -202,13 +223,13 @@ bool RadioVoice::dtmf(int callId, char digit, bool start) {
     if (start) {
         auto* in = qmi_message_voice_start_continuous_dtmf_input_new();
         qmi_message_voice_start_continuous_dtmf_input_set_data(in, callId, digit, nullptr);
-        auto out = QMI_SYNC(voice, start_continuous_dtmf, QmiModem::get().voice, in, &err);
+        auto out = QMI_SYNC(voice, start_continuous_dtmf, voice(), in, &err);
         qmi_message_voice_start_continuous_dtmf_input_unref(in);
         return out != nullptr;
     }
     auto* in = qmi_message_voice_stop_continuous_dtmf_input_new();
     qmi_message_voice_stop_continuous_dtmf_input_set_data(in, callId, nullptr);
-    auto out = QMI_SYNC(voice, stop_continuous_dtmf, QmiModem::get().voice, in, &err);
+    auto out = QMI_SYNC(voice, stop_continuous_dtmf, voice(), in, &err);
     qmi_message_voice_stop_continuous_dtmf_input_unref(in);
     return out != nullptr;
 }
@@ -254,7 +275,7 @@ Status RadioVoice::acceptCall(int32_t serial) {
             g_autoptr(GError) err = nullptr;
             auto* in = qmi_message_voice_answer_call_input_new();
             qmi_message_voice_answer_call_input_set_call_id(in, id, nullptr);
-            auto out = QMI_SYNC(voice, answer_call, QmiModem::get().voice, in, &err);
+            auto out = QMI_SYNC(voice, answer_call, voice(), in, &err);
             qmi_message_voice_answer_call_input_unref(in);
             if (!out) LOG(ERROR) << "answer_call: " << err->message;
             good = out != nullptr;
@@ -483,7 +504,7 @@ void RadioVoice::setupUssdIndications() {
     auto& m = QmiModem::get();
     /* answer to our ORIGINATE_USSD_NO_WAIT */
     m.onIndication<QmiIndicationVoiceOriginateUssdNoWaitOutput>(
-            QMI_CLIENT(m.voice), "originate-ussd-no-wait",
+            QMI_CLIENT(voice()), "originate-ussd-no-wait",
             [this](QmiIndicationVoiceOriginateUssdNoWaitOutput* o) {
                 guint16 errCode = 0;
                 QmiVoiceCallEndReason cause;
@@ -512,7 +533,7 @@ void RadioVoice::setupUssdIndications() {
             });
     /* network-initiated / further USSD messages */
     m.onIndication<QmiIndicationVoiceUssdOutput>(
-            QMI_CLIENT(m.voice), "ussd", [this](QmiIndicationVoiceUssdOutput* o) {
+            QMI_CLIENT(voice()), "ussd", [this](QmiIndicationVoiceUssdOutput* o) {
                 QmiVoiceUserAction action = QMI_VOICE_USER_ACTION_UNKNOWN;
                 GArray* utf16 = nullptr;
                 GArray* data = nullptr;
@@ -533,7 +554,7 @@ void RadioVoice::setupUssdIndications() {
                                msg);
             });
     /* "release-ussd" carries no output object: connect a 0-argument handler */
-    auto* client = QMI_CLIENT(m.voice);
+    auto* client = QMI_CLIENT(voice());
     m.runOnLoop([this, client] {
         g_signal_connect_data(client, "release-ussd",
                               G_CALLBACK(+[](QmiClient*, gpointer ud) {
@@ -560,14 +581,14 @@ Status RadioVoice::sendUssd(int32_t serial, const std::string& ussd) {
             auto* in = qmi_message_voice_answer_ussd_input_new();
             qmi_message_voice_answer_ussd_input_set_uss_data(in, QMI_VOICE_USS_DATA_CODING_SCHEME_ASCII,
                                                              data, nullptr);
-            auto out = QMI_SYNC(voice, answer_ussd, QmiModem::get().voice, in, &err);
+            auto out = QMI_SYNC(voice, answer_ussd, voice(), in, &err);
             qmi_message_voice_answer_ussd_input_unref(in);
             okay = out != nullptr;
         } else {
             auto* in = qmi_message_voice_originate_ussd_no_wait_input_new();
             qmi_message_voice_originate_ussd_no_wait_input_set_uss_data(
                     in, QMI_VOICE_USS_DATA_CODING_SCHEME_ASCII, data, nullptr);
-            auto out = QMI_SYNC(voice, originate_ussd_no_wait, QmiModem::get().voice, in, &err);
+            auto out = QMI_SYNC(voice, originate_ussd_no_wait, voice(), in, &err);
             qmi_message_voice_originate_ussd_no_wait_input_unref(in);
             okay = out != nullptr;
         }
@@ -591,7 +612,7 @@ Status RadioVoice::cancelPendingUssd(int32_t serial) {
     LOG_CALL;
     mExec.post([this, serial] {
         g_autoptr(GError) err = nullptr;
-        auto out = QMI_SYNC(voice, cancel_ussd, QmiModem::get().voice, nullptr, &err);
+        auto out = QMI_SYNC(voice, cancel_ussd, voice(), nullptr, &err);
         {
             std::lock_guard lk(mUssdLock);
             mUssdActive = false;

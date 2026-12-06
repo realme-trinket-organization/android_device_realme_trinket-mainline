@@ -78,9 +78,11 @@ class RadioVoice : public ::android::hardware::radio::minimal::RadioSlotBase,
             respond;
 
   private:
+    /* this slot's subscription and its VOICE client */
+    int sub() const { return subForSlot(mContext->getSlotIndex()); }
+    QmiClientVoice* voice() const { return QmiModem::get().sub(sub()).voice; }
     bool queryCalls(std::vector<aidlVoice::Call>* calls);
     void updateCallAudio(const std::vector<aidlVoice::Call>& calls);
-    bool mCallAudio = false;
     int findCall(std::initializer_list<int32_t> states);
     bool dialNumber(const std::string& number);
     bool endCall(int id);
