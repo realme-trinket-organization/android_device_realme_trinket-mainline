@@ -54,7 +54,7 @@ Android on a RMX2030, 2026-12-22:
 | CPU | 1.80 GHz (little) and 2.01 GHz (big) measured |
 | Temperature | 80 degrees with 8 busy cores for 11 s |
 | Swap | zram, 1.7 GB |
-| Restarts in a row | 5 of 5 without a crash, before the CPU frequency driver was added. Ten with it: skipped |
+| Restarts in a row | 30 of 30 without an early reset on 2026-12-23. With a reset for the display block, most restarts had at least one |
 | Cable plugged in while off | not tested |
 | Ten minutes idle | skipped |
 
@@ -83,17 +83,33 @@ Test recovery on a RMX2030 with 4 GB of RAM, 2026-12-22:
 | Keys | drivers start, not pressed yet |
 | Crash | restarts by itself after 30 s, console log readable from Android |
 
+Panels:
+
+The phones have panels of several makers. The bootloader names the panel in
+`msm_drm.dsi_display0=`, and the kernel picks the timings and commands by that
+name (`panel-realme-trinket.c`):
+
+| Name | Screen | Tested |
+|------|--------|--------|
+| `dsi_nt36525b_hlt_boe_gg3_video_display` | 720x1600 | yes |
+| `dsi_nt36525b_hlt_boe_video_display` | 720x1600 | no |
+| `dsi_ili9881h_truly_auo_video_display` | 720x1600 | no |
+| `dsi_ili9881h_truly_auo_gg3_video_display` | 720x1600 | no |
+| `dsi_ili9881h_innolux_inx_video_display` | 720x1600 | no |
+| `dsi_oppo19631_ili9881_auo_vid_display` | 720x1600 | no |
+| `dsi_ili9881h_truly_video_display` | 720x1520 | no |
+| `dsi_hx83102d_auo_video_display` | 720x1520 | no |
+
+With any other name the kernel sends nothing to the panel and logs
+`realme-trinket-panel: unknown panel`. The image of the bootloader stays on
+the screen, Android has no display then. Report the name from that line.
+
 Known issues:
 
 - Bluetooth is turned off: there is no HAL for it yet.
-- Scrolling runs at about 18 frames per second. The GPU renders, but until the
-  display driver is in, the composer copies every frame to the bootloader's
-  framebuffer with the CPU.
 - Apps draw with OpenGL ES. Adreno 610 only has Vulkan 1.0 in Mesa, and Android
   needs 1.1 for that.
 - The crash log has bit errors. The console part is readable, the compressed
   `dmesg` record is not.
-- Kernel warnings at start: `gcc_camss_vfe_tsctr_clk`, `gcc_gpu_memnoc_gfx_clk`
-  and `gpu_cc_cxo_clk` stuck at off, and two about debugfs in the
-  interconnect code.
+- Kernel warnings at start: two about debugfs in the interconnect code.
 - No charging control yet. Keep tests short and attended.

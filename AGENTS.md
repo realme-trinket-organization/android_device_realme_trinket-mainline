@@ -26,6 +26,8 @@ Device tree for the realme 5 family (SM6125) on the Android common kernel.
   characters only and drops the rest without a message. Run
   `tools/check_bootimg.py` after every change to it.
 - `boot` and `recovery` are 67108864 bytes each.
+- The display block (`mdss`) has no reset in the kernel's board device
+  tree: asserting it often resets the phone early in the boot.
 - The bootloader needs `oppo,dtsi_no` in the device tree and the overlay,
   and refuses an overlay that uses no label. Run `tools/check_dt.py`
   after every device tree change.

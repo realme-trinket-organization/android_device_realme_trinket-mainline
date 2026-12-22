@@ -260,6 +260,21 @@ def check_screen(check, root):
         check.equal('framebuffer format', node.strings('format'), ['a8r8g8b8'])
 
 
+def check_display(check, root, soc, by_phandle):
+    mdss = soc.children['display-subsystem@5e00000']
+    dsi = mdss.children['dsi@5e94000']
+    panel = dsi.children['panel@0']
+    for name, node in (('mdss', mdss), ('dsi', dsi), ('dsi phy', mdss.children['phy@5e94400'])):
+        check.equal(f'{name} status', node.strings('status'), ['okay'])
+    # The panel driver looks for this one to leave an unknown panel alone
+    check.equal('panel compatible', panel.strings('compatible'), ['realme,trinket-panel'])
+    check.equal('panel reset gpio', panel.cells('reset-gpios')[1:], [90, 1])
+    out = dsi.children['ports'].children['port@1'].children['endpoint']
+    check.equal('dsi data lanes', out.cells('data-lanes'), [0, 1, 2])
+    # Asserting the display block's reset often resets the phone
+    check.equal('no display reset', 'resets' in mdss.props, False)
+
+
 def check_overlay(check, dtb, dtbo, root):
     overlay = parse(dtbo)
     check.equal('overlay properties', overlay.props, {
@@ -295,6 +310,7 @@ def main():
     check_voltages(check, root)
     check_keys(check, root)
     check_screen(check, root)
+    check_display(check, root, root.children['soc@0'], by_phandle)
     check_overlay(check, dtb, dtbo, root)
 
     if check.failed:

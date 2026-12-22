@@ -1,7 +1,7 @@
 # Graphics
-# The GPU renders, but the screen is still the bootloader's framebuffer. The
-# composer copies every frame there with the CPU, which cannot read UBWC.
-vendor.minigbm.avoid_ubwc=true
+# The bootloader's framebuffer is card0 until the display driver takes over, and
+# drm_hwcomposer stops looking at the first number that is missing.
+vendor.hwc.drm.device=/dev/dri/card1
 
 # Swap
 persist.sys.zram_enabled=1
