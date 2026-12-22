@@ -3,8 +3,9 @@
 One tree for realme 5 (RMX1911), 5s (RMX1925), 5i (RMX2030) and 5 NFC
 (RMX1927), all Snapdragon 665 (SM6125). Kernel: Android common kernel 6.18.
 
-Work in progress. Recovery and fastbootd start; no Android build has been
-booted yet.
+Work in progress. Android boots and can be used over adb and scrcpy. There is
+no touch, GPU, sound, modem, Wi-Fi or Bluetooth yet, and `/data` is not
+encrypted: do not use it with real accounts.
 
 ## Rescue
 
@@ -42,6 +43,21 @@ can not mount `/data` and stays at its boot animation. `tune2fs` can not take
 
 ## Stage 1 results
 
+Android on a RMX2030, 2026-12-22:
+
+| Check | Result |
+|---|---|
+| Boot | `sys.boot_completed` about 90 s after a restart, `system_server` starts once |
+| Partitions | all mounted; `/vendor/firmware_mnt` and `/vendor/dsp` read-only |
+| Super | block devices `system` and `vendor`, seven partitions |
+| `skip_initramfs` | the bootloader passes it, this kernel ignores it |
+| CPU | 1.80 GHz (little) and 2.01 GHz (big) measured |
+| Temperature | 80 degrees with 8 busy cores for 11 s |
+| Swap | zram, 1.7 GB |
+| Restarts in a row | 5 of 5 without a crash, before the CPU frequency driver was added. Ten with it: skipped |
+| Cable plugged in while off | not tested |
+| Ten minutes idle | skipped |
+
 Recovery of the Android build on a RMX2030, 2026-12-22:
 
 | Check | Result |
@@ -69,10 +85,12 @@ Test recovery on a RMX2030 with 4 GB of RAM, 2026-12-22:
 
 Known issues:
 
+- Bluetooth is turned off: there is no HAL for it yet.
+- The screen draws slowly. Until the display and GPU drivers are in, the CPU
+  renders every frame and the composer converts it for the framebuffer.
 - The crash log has bit errors. The console part is readable, the compressed
   `dmesg` record is not.
 - Kernel warnings at start: `gcc_camss_vfe_tsctr_clk` and
   `gcc_gpu_memnoc_gfx_clk` stuck at off, and two about debugfs in the
   interconnect code.
-- No temperature sensors and no charging control yet. Keep tests short and
-  attended.
+- No charging control yet. Keep tests short and attended.

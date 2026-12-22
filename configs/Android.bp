@@ -1,0 +1,24 @@
+//
+// SPDX-FileCopyrightText: The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+prebuilt_etc {
+    name: "fstab.realme_trinket",
+    src: "fstab.realme_trinket",
+    vendor: true,
+    ramdisk_available: true,
+}
+
+prebuilt_etc {
+    name: "init.realme_trinket.rc",
+    src: "init.realme_trinket.rc",
+    sub_dir: "init/hw",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "ueventd.realme_trinket.rc",
+    src: "ueventd.realme_trinket.rc",
+    vendor: true,
+}

@@ -1,0 +1,1 @@
+require board=realme_trinket_mainline|realme_trinket|trinket

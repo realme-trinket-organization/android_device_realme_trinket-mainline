@@ -1,0 +1,77 @@
+#
+# SPDX-FileCopyrightText: The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+
+DEVICE_PATH := device/realme/realme_trinket_mainline
+
+# Initial bringup
+TARGET_INITIAL_BRINGUP := true
+
+# Inherit from mainline/qcom-common
+$(call inherit-product, device/mainline/qcom-common/mainline_qcom-common.mk)
+
+# AAPT
+PRODUCT_AAPT_PREF_CONFIG := xhdpi
+
+# Bluetooth is not brought up yet. Without this the HAL and the app crash in a loop.
+TARGET_BLUETOOTH_HAL := none
+PRODUCT_COPY_FILES += \
+    $(DEVICE_PATH)/configs/bluetooth_unavailable.xml:$(TARGET_COPY_OUT_ODM)/etc/permissions/bluetooth_unavailable.xml
+
+# Boot animation
+TARGET_SCREEN_WIDTH := 720
+TARGET_SCREEN_HEIGHT := 1600
+
+# Dalvik heap
+$(call inherit-product, frameworks/native/build/phone-xhdpi-4096-dalvik-heap.mk)
+
+# Disable
+TARGET_SUPPORTS_SUSPEND ?= false
+
+# Dynamic partitions
+PRODUCT_USE_DYNAMIC_PARTITIONS := true
+
+# HIDL
+PRODUCT_PACKAGES += \
+    vndservicemanager
+
+# Images
+PRODUCT_BUILD_BOOT_IMAGE := true
+PRODUCT_BUILD_RAMDISK_IMAGE := true
+PRODUCT_BUILD_RECOVERY_IMAGE := true
+
+# Init
+PRODUCT_PACKAGES += \
+    fstab.realme_trinket \
+    fstab.realme_trinket.ramdisk \
+    init.realme_trinket.rc \
+    ueventd.realme_trinket.rc
+
+PRODUCT_PACKAGES += \
+    use_memfd.rc \
+    zram.rc
+
+# Kernel
+PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
+
+# Permissions
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.touchscreen.multitouch.jazzhand.xml:$(TARGET_COPY_OUT_ODM)/etc/permissions/android.hardware.touchscreen.multitouch.jazzhand.xml
+
+# Scoped Storage
+$(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
+
+# Shipping API level
+TARGET_FOLLOWS_LATEST_SHIPPING_API_LEVEL := true
+
+# SoC
+TARGET_QCOM_SOC := sm6125
+
+# Soong namespaces
+PRODUCT_SOONG_NAMESPACES += \
+    $(DEVICE_PATH) \
+    kernel/mainline/configs
+
+# VINTF
+TARGET_FOLLOWS_LATEST_VINTF_TARGET_LEVEL := true

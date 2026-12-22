@@ -1,0 +1,5 @@
+# Graphics
+# There is no GPU driver yet, so SwiftShader renders. Filling the shader cache
+# at startup then keeps SurfaceFlinger busy for two minutes, and the watchdog
+# kills system_server, which waits for it. Remove this with the GPU driver.
+service.sf.prime_shader_cache=0
