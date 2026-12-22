@@ -4,7 +4,7 @@ One tree for realme 5 (RMX1911), 5s (RMX1925), 5i (RMX2030) and 5 NFC
 (RMX1927), all Snapdragon 665 (SM6125). Kernel: Android common kernel 6.18.
 
 Work in progress. Android boots and can be used over adb and scrcpy. There is
-no touch, GPU, sound, modem, Wi-Fi or Bluetooth yet, and `/data` is not
+no touch, sound, modem, Wi-Fi or Bluetooth yet, and `/data` is not
 encrypted: do not use it with real accounts.
 
 ## Rescue
@@ -86,11 +86,14 @@ Test recovery on a RMX2030 with 4 GB of RAM, 2026-12-22:
 Known issues:
 
 - Bluetooth is turned off: there is no HAL for it yet.
-- The screen draws slowly. Until the display and GPU drivers are in, the CPU
-  renders every frame and the composer converts it for the framebuffer.
+- Scrolling runs at about 18 frames per second. The GPU renders, but until the
+  display driver is in, the composer copies every frame to the bootloader's
+  framebuffer with the CPU.
+- Apps draw with OpenGL ES. Adreno 610 only has Vulkan 1.0 in Mesa, and Android
+  needs 1.1 for that.
 - The crash log has bit errors. The console part is readable, the compressed
   `dmesg` record is not.
-- Kernel warnings at start: `gcc_camss_vfe_tsctr_clk` and
-  `gcc_gpu_memnoc_gfx_clk` stuck at off, and two about debugfs in the
+- Kernel warnings at start: `gcc_camss_vfe_tsctr_clk`, `gcc_gpu_memnoc_gfx_clk`
+  and `gpu_cc_cxo_clk` stuck at off, and two about debugfs in the
   interconnect code.
 - No charging control yet. Keep tests short and attended.

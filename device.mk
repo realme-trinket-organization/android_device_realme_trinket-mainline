@@ -8,6 +8,9 @@ DEVICE_PATH := device/realme/realme_trinket_mainline
 # Initial bringup
 TARGET_INITIAL_BRINGUP := true
 
+# Inherit from the proprietary files
+$(call inherit-product, vendor/realme/realme_trinket_mainline/realme_trinket_mainline-vendor.mk)
+
 # Inherit from mainline/qcom-common
 $(call inherit-product, device/mainline/qcom-common/mainline_qcom-common.mk)
 
@@ -31,6 +34,9 @@ TARGET_SUPPORTS_SUSPEND ?= false
 
 # Dynamic partitions
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
+
+# Graphics
+TARGET_GRAPHICS := mesa
 
 # HIDL
 PRODUCT_PACKAGES += \

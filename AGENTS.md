@@ -31,5 +31,7 @@ Device tree for the realme 5 family (SM6125) on the Android common kernel.
   after every device tree change.
 - Run `tools/check_kconfig.sh <kernel source> <out dir>` after every
   change to the kernel config fragment.
-- Do not add firmware or proprietary files.
+- Do not add firmware or proprietary files. They go in
+  `proprietary-files.txt` and reach the vendor tree with
+  `extract-files.py`.
 - Keep serial numbers and IMEIs out of commits and logs.

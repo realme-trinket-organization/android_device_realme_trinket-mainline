@@ -37,6 +37,7 @@ BOARD_KERNEL_CMDLINE := \
     androidboot.hardware=realme_trinket \
     androidboot.verifiedbootstate=orange \
     console=tty0 \
+    msm.separate_gpu_kms=1 \
     pd_ignore_unused \
     regulator_ignore_unused
 
@@ -97,7 +98,6 @@ $(foreach p, $(call to-upper, $(ALL_PARTITIONS)), \
     $(eval TARGET_COPY_OUT_$(p) := $(call to-lower, $(p))))
 
 # Properties
-TARGET_SYSTEM_EXT_PROP += $(DEVICE_PATH)/properties/system_ext.prop
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/properties/vendor.prop
 
 # Recovery

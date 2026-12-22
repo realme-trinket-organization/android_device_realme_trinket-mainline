@@ -1,2 +1,7 @@
+# Graphics
+# The GPU renders, but the screen is still the bootloader's framebuffer. The
+# composer copies every frame there with the CPU, which cannot read UBWC.
+vendor.minigbm.avoid_ubwc=true
+
 # Swap
 persist.sys.zram_enabled=1

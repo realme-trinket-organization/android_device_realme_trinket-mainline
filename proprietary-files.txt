@@ -1,0 +1,4 @@
+# Unpinned blobs are extracted from RMX1911EX_11.C.83, 2022-11-30.
+
+# GPU - firmware (signed by OPPO)
+vendor/firmware/a610_zap.elf:vendor/firmware/qcom/sm6125/realme/trinket/a610_zap.mbn
