@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+#
+# SPDX-FileCopyrightText: The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+
+"""Check the built device tree and its overlay against known board facts.
+
+Usage: check_dt.py <board.dtb> <empty.dtbo>
+
+A wrong value here usually means a phone that resets without any output, so
+it is cheaper to catch it on the host.
+"""
+
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+# Start: size of every fixed region. Read from the stock boot image and a
+# running phone. OPPO moved many of them away from the Qualcomm defaults.
+REGIONS = {
+    0x45700000: 0x600000,  # hypervisor
+    0x45e00000: 0x140000,  # xbl, aop
+    0x45fff000: 0x1000,  # sec_apps
+    0x46000000: 0x200000,  # smem
+    0x46200000: 0x3800000,  # removed
+    0x5c000000: 0xf00000,  # splash
+    0x5cf00000: 0x100000,  # dfps
+    0x5e400000: 0x1400000,  # qseecom
+    0x5f800000: 0x1e00000,  # cdsp_sec
+    0x61600000: 0x200000,  # ramoops
+    0x6ab00000: 0x500000,  # camera
+    0x6b000000: 0x8e00000,  # modem
+    0x73e00000: 0x500000,  # venus
+    0x74300000: 0x200000,  # wlan_msa
+    0x74500000: 0x1e00000,  # cdsp
+    0x76300000: 0x2000000,  # adsp_pil
+    0x78300000: 0x10000,  # ipa_fw
+    0x78310000: 0x5000,  # ipa_gsi
+    0x78315000: 0x2000,  # gpu
+}
+# The bootloader of this phone skips every device tree and overlay that does not
+# list the project number of the phone. realme 5, 5s: 19631. 5 NFC: 19632.
+# 5i: 19743.
+PROJECTS = [19631, 19632, 19743]
+
+# End of RAM on the 3 GB phones. RAM starts at 0x40000000.
+RAM_END_3GB = 0x100000000
+
+RAMOOPS = {
+    'record-size': 0x40000,
+    'console-size': 0x80000,
+    'pmsg-size': 0x80000,
+    'ecc-size': 16,
+}
+
+# Highest voltage the board may ask for, in microvolts.
+MAX_VOLTAGE = {
+    'l11': 1952000,  # eMMC I/O
+    'l24': 2950000,  # eMMC
+    'l5': 2950000,  # microSD I/O
+    'l22': 2950000,  # microSD
+}
+
+GPIO_ACTIVE_HIGH = 0
+GPIO_ACTIVE_LOW = 1
+
+KEY_VOLUMEDOWN = 114
+KEY_VOLUMEUP = 115
+
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self.props = {}
+        self.children = {}
+
+    def cells(self, prop):
+        data = self.props[prop]
+        return list(struct.unpack(f'>{len(data) // 4}I', data))
+
+    def strings(self, prop):
+        return self.props[prop].decode().rstrip('\0').split('\0')
+
+    def walk(self):
+        yield self
+        for child in self.children.values():
+            yield from child.walk()
+
+    def as_dict(self):
+        return self.props, {n: c.as_dict() for n, c in self.children.items()}
+
+
+def parse(path):
+    with open(path, 'rb') as f:
+        blob = f.read()
+    magic, _, off_struct, off_strings = struct.unpack_from('>4I', blob)
+    if magic != 0xd00dfeed:
+        sys.exit(f'{path}: not a device tree blob')
+
+    pos = off_struct
+    stack = [Node('')]
+    while True:
+        (token,) = struct.unpack_from('>I', blob, pos)
+        pos += 4
+        if token == 1:  # FDT_BEGIN_NODE
+            end = blob.index(b'\0', pos)
+            node = Node(blob[pos:end].decode())
+            pos = (end + 4) & ~3
+            stack[-1].children[node.name] = node
+            stack.append(node)
+        elif token == 2:  # FDT_END_NODE
+            stack.pop()
+        elif token == 3:  # FDT_PROP
+            size, name_off = struct.unpack_from('>2I', blob, pos)
+            pos += 8
+            start = off_strings + name_off
+            name = blob[start:blob.index(b'\0', start)].decode()
+            stack[-1].props[name] = blob[pos:pos + size]
+            pos = (pos + size + 3) & ~3
+        elif token == 9:  # FDT_END
+            return stack[0].children['']
+
+
+class Checker:
+    def __init__(self):
+        self.failed = 0
+        self.passed = 0
+
+    def equal(self, what, actual, expected):
+        if actual == expected:
+            self.passed += 1
+            return
+        self.failed += 1
+
+        def show(value):
+            return hex(value) if isinstance(value, int) else repr(value)
+
+        print(f'FAIL: {what}: got {show(actual)}, expected {show(expected)}')
+
+
+def check_memory(check, root):
+    reserved = {}
+    nodes = {}
+    for node in root.children['reserved-memory'].children.values():
+        if 'reg' not in node.props:
+            continue
+        cells = node.cells('reg')
+        start = cells[0] << 32 | cells[1]
+        reserved[start] = cells[2] << 32 | cells[3]
+        nodes[start] = node
+
+    for start in sorted(REGIONS.keys() | reserved.keys()):
+        check.equal(f'size of region {start:#x}', reserved.get(start), REGIONS.get(start))
+        if start in nodes:
+            check.equal(f'region {start:#x} is no-map', 'no-map' in nodes[start].props, True)
+
+    ordered = sorted(reserved.items())
+    for (start, size), (following, _) in zip(ordered, ordered[1:]):
+        check.equal(f'region {start:#x} overlaps {following:#x}', start + size > following, False)
+    for start, size in ordered:
+        check.equal(f'region {start:#x} fits a 3 GB phone', start + size <= RAM_END_3GB, True)
+
+    ramoops = nodes.get(0x61600000)
+    check.equal('ramoops node exists', ramoops is not None, True)
+    if ramoops:
+        check.equal('ramoops compatible', ramoops.strings('compatible'), ['ramoops'])
+        for prop, value in RAMOOPS.items():
+            actual = ramoops.cells(prop)[0] if prop in ramoops.props else None
+            check.equal(f'ramoops {prop}', actual, value)
+
+
+def check_board(check, root, soc, by_phandle):
+    def supply(node, prop):
+        return by_phandle[node.cells(prop)[0]].name if prop in node.props else None
+
+    check.equal('compatible', root.strings('compatible'), ['realme,trinket', 'qcom,sm6125'])
+    check.equal('msm-id', root.cells('qcom,msm-id'), [394, 0x10000])
+    check.equal('board-id', root.cells('qcom,board-id'), [0x22, 0])
+    projects = root.cells('oppo,dtsi_no') if 'oppo,dtsi_no' in root.props else None
+    check.equal('OPPO projects', projects, PROJECTS)
+    check.equal('has symbols', '__symbols__' in root.children, True)
+
+    aliases = root.children.get('aliases', Node('')).props
+    check.equal('mmc0 alias', aliases.get('mmc0'), b'/soc@0/mmc@4744000\0')
+    check.equal('mmc1 alias', aliases.get('mmc1'), b'/soc@0/mmc@4784000\0')
+
+    enabled = {
+        'mmc@4744000': True,
+        'mmc@4784000': True,
+        'usb@4ef8800': True,
+        'phy@1613000': True,
+        'watchdog@f017000': True,
+        'ufshc@4804000': False,
+        'phy@4807000': False,
+    }
+    for name, expected in enabled.items():
+        node = soc.children.get(name)
+        actual = node is not None and node.props.get('status', b'okay\0') == b'okay\0'
+        check.equal(f'{name} enabled', actual, expected)
+
+    emmc = soc.children['mmc@4744000']
+    check.equal('eMMC vmmc', supply(emmc, 'vmmc-supply'), 'l24')
+    check.equal('eMMC vqmmc', supply(emmc, 'vqmmc-supply'), 'l11')
+    sdcard = soc.children['mmc@4784000']
+    check.equal('microSD vmmc', supply(sdcard, 'vmmc-supply'), 'l22')
+    check.equal('microSD vqmmc', supply(sdcard, 'vqmmc-supply'), 'l5')
+    # phandle, pin, flags
+    check.equal('microSD card detect', sdcard.cells('cd-gpios')[1:], [98, GPIO_ACTIVE_HIGH])
+
+    usb_phy = soc.children['phy@1613000']
+    check.equal('USB vdd', supply(usb_phy, 'vdd-supply'), 'l7')
+    check.equal('USB pll', supply(usb_phy, 'vdda-pll-supply'), 'l10')
+    check.equal('USB dpdm', supply(usb_phy, 'vdda-phy-dpdm-supply'), 'l15')
+    check.equal('USB peripheral mode',
+                soc.children['usb@4ef8800'].children['usb@4e00000'].strings('dr_mode'),
+                ['peripheral'])
+
+    # 6.18 reads every GPIO at start. One owned by the secure world resets
+    # the phone.
+    check.equal('protected GPIOs',
+                soc.children['pinctrl@500000'].cells('gpio-reserved-ranges'),
+                [0, 4, 22, 2, 28, 6])
+
+
+def check_voltages(check, root):
+    # Too much voltage can damage the storage for good.
+    regulators = [n for n in root.walk() if n.name == 'regulators-0']
+    check.equal('regulator groups', len(regulators), 1)
+    for name, limit in MAX_VOLTAGE.items():
+        for group in regulators:
+            actual = group.children[name].cells('regulator-max-microvolt')[0]
+            check.equal(f'{name} maximum {actual} is safe', actual <= limit, True)
+
+
+def check_keys(check, root):
+    for name in ('pwrkey', 'resin'):
+        status = [n.props.get('status', b'okay\0') for n in root.walk() if n.name == name]
+        check.equal(f'{name} enabled', status, [b'okay\0'])
+
+    # The opposite of the Xiaomi boards.
+    resin = [n for n in root.walk() if n.name == 'resin']
+    check.equal('resin key', [n.cells('linux,code') for n in resin], [[KEY_VOLUMEUP]])
+    keys = root.children['gpio-keys'].children.values()
+    # phandle, pin, flags
+    check.equal('gpio keys', [(n.cells('gpios')[1:], n.cells('linux,code')) for n in keys],
+                [([5, GPIO_ACTIVE_LOW], [KEY_VOLUMEDOWN])])
+
+
+def check_screen(check, root):
+    screens = [n for n in root.children['chosen'].children.values()
+               if n.strings('compatible') == ['simple-framebuffer']]
+    check.equal('framebuffer count', len(screens), 1)
+    for node in screens:
+        check.equal('framebuffer reg', node.cells('reg'), [0, 0x5c000000, 0, 720 * 1600 * 4])
+        geometry = [node.cells(p)[0] for p in ('width', 'height', 'stride')]
+        check.equal('framebuffer geometry', geometry, [720, 1600, 720 * 4])
+        check.equal('framebuffer format', node.strings('format'), ['a8r8g8b8'])
+
+
+def check_overlay(check, dtb, dtbo, root):
+    overlay = parse(dtbo)
+    check.equal('overlay properties', overlay.props, {
+        'qcom,msm-id': struct.pack('>2I', 394, 0x10000),
+        'qcom,board-id': struct.pack('>2I', 0x22, 0),
+        'oppo,dtsi_no': struct.pack('>3I', *PROJECTS),
+    })
+    # The bootloader of this phone refuses an overlay that uses no label of the
+    # main device tree. Newer versions of libufdt accept it, and so does dtc.
+    fixups = overlay.children.get('__fixups__')
+    labels = list(fixups.props) if fixups else []
+    symbols = root.children['__symbols__'].props
+    check.equal('overlay uses a label', len(labels) > 0, True)
+    check.equal('overlay labels missing in the main tree',
+                [name for name in labels if name not in symbols], [])
+    with tempfile.TemporaryDirectory() as tmp:
+        merged = os.path.join(tmp, 'merged.dtb')
+        subprocess.run(['fdtoverlay', '-i', dtb, '-o', merged, dtbo], check=True)
+        check.equal('overlay changes nothing', parse(merged).as_dict() == root.as_dict(), True)
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    dtb, dtbo = sys.argv[1:]
+
+    root = parse(dtb)
+    by_phandle = {n.cells('phandle')[0]: n for n in root.walk() if 'phandle' in n.props}
+
+    check = Checker()
+    check_memory(check, root)
+    check_board(check, root, root.children['soc@0'], by_phandle)
+    check_voltages(check, root)
+    check_keys(check, root)
+    check_screen(check, root)
+    check_overlay(check, dtb, dtbo, root)
+
+    if check.failed:
+        sys.exit(f'{check.failed} of {check.failed + check.passed} checks failed')
+    print(f'OK: {check.passed} checks passed')
+
+
+if __name__ == '__main__':
+    main()
