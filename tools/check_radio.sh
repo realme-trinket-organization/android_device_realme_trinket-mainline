@@ -1,0 +1,51 @@
+#!/bin/bash
+#
+# SPDX-FileCopyrightText: The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+
+# Check the radio layer of a phone that runs Android with root adb.
+# Usage: check_radio.sh <serial> [number of SIMs inserted]
+#
+# Prints carrier names and states only, never an IMEI or a SIM number.
+
+export ANDROID_SERIAL=${1:?usage: check_radio.sh <serial> [number of SIMs]}
+sims=${2:-0}
+
+failed=0
+check() { # <status> <text>
+    if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=1; fi
+}
+on_phone() { timeout 60 adb shell "$@" | tr -d '\r'; }
+
+adb root >/dev/null && timeout 60 adb wait-for-device || exit 2
+
+[ "$(on_phone 'getprop sys.boot_completed')" = 1 ]; check $? "Android booted"
+[ "$(on_phone 'getprop init.svc.vendor.radio-qmi')" = running ]; check $? "radio HAL running"
+
+# Network, SIM, voice, messaging, data and modem, for both slots
+n=$(on_phone 'service list' |
+    grep -cE 'android\.hardware\.radio\.(network|sim|voice|messaging|data|modem)\.IRadio[A-Za-z]+/slot[12]')
+[ "$n" = 12 ]; check $? "radio services for both slots ($n of 12)"
+
+on_phone 'pm list features' | grep -qx 'feature:android.hardware.telephony.subscription'
+check $? "telephony features declared"
+
+baseband=$(on_phone 'getprop gsm.version.baseband')
+[ -n "${baseband//,/}" ]; check $? "baseband version (${baseband:-none})"
+
+n=$(on_phone 'logcat -b crash -d' |
+    grep -cE 'Process: com\.android\.(phone|dialer)|>>> [^ ]*(radio-service|com\.android\.phone)')
+[ "$n" = 0 ]; check $? "no telephony crash ($n)"
+
+states=$(on_phone 'getprop gsm.sim.state')
+operators=$(on_phone 'getprop gsm.operator.alpha')
+echo "SIM states: ${states:-none}, carriers: ${operators:-none}"
+if [ "$sims" -gt 0 ]; then
+    n=$(tr ',' '\n' <<<"$states" | grep -cE '^(LOADED|READY)$')
+    [ "$n" = "$sims" ]; check $? "SIMs ready ($n of $sims)"
+    n=$(tr ',' '\n' <<<"$operators" | grep -c .)
+    [ "$n" = "$sims" ]; check $? "SIMs registered to a carrier ($n of $sims)"
+fi
+
+exit $failed

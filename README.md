@@ -80,6 +80,7 @@ holds up the boot until the watchdog restarts Android, so
 
 `tools/check_audio.sh <serial>` checks the DSP on a running phone, and
 `tools/check_modem.sh <serial> <sha256 list>` the modem and its storage.
+`tools/check_radio.sh <serial> [SIMs]` checks the radio layer.
 
 ## Stage 1 results
 
