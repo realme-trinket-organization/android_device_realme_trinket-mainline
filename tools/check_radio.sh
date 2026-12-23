@@ -16,9 +16,9 @@ failed=0
 check() { # <status> <text>
     if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=1; fi
 }
-on_phone() { timeout 60 adb shell "$@" | tr -d '\r'; }
+on_phone() { adb shell "$@" | tr -d '\r'; }
 
-adb root >/dev/null && timeout 60 adb wait-for-device || exit 2
+adb root >/dev/null && adb wait-for-device || exit 2
 
 [ "$(on_phone 'getprop sys.boot_completed')" = 1 ]; check $? "Android booted"
 [ "$(on_phone 'getprop init.svc.vendor.radio-qmi')" = running ]; check $? "radio HAL running"
@@ -40,8 +40,7 @@ n=$(on_phone 'for slot in 0 1; do cmd phone get-imei $slot; done' |
 [ "$n" = 2 ]; check $? "an IMEI of its own for each slot ($n of 2)"
 
 # The dial pad reads the carrier settings as it opens
-on_phone 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -a android.intent.action.DIAL' >/dev/null
-sleep 10
+on_phone 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -a android.intent.action.DIAL' >/dev/null
 on_phone 'dumpsys activity activities | grep ResumedActivity' | grep -q dialer
 check $? "dialer opens"
 

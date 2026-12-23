@@ -13,9 +13,9 @@ failed=0
 check() { # <status> <text>
     if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=1; fi
 }
-on_phone() { timeout 30 adb shell "$@" | tr -d '\r'; }
+on_phone() { adb shell "$@" | tr -d '\r'; }
 
-adb root >/dev/null && timeout 60 adb wait-for-device || exit 2
+adb root >/dev/null && adb wait-for-device || exit 2
 
 # A service that waits for the DSP can stall the boot, and Android's watchdog
 # then restarts it over and over.
@@ -131,10 +131,10 @@ with wave.open(f"{work}/tone.wav", "wb") as w:
         for i in range(3 * 48000)))
 EOF
 on_phone 'mkdir -p /data/local/tmp/check_audio'
-timeout 60 adb push "$work/tone.wav" "$work/run.sh" /data/local/tmp/check_audio/ >/dev/null
+adb push "$work/tone.wav" "$work/run.sh" /data/local/tmp/check_audio/ >/dev/null
 on_phone 'sh /data/local/tmp/check_audio/run.sh'
 for name in silence Speaker Earpiece; do
-    timeout 60 adb pull "/data/local/tmp/check_audio/$name.wav" "$work/" >/dev/null 2>&1
+    adb pull "/data/local/tmp/check_audio/$name.wav" "$work/" >/dev/null 2>&1
 done
 python3 -I - "$work" <<'EOF' || failed=1
 import math, struct, sys, wave

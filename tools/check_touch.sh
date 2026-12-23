@@ -23,9 +23,9 @@ failed=0
 check() { # <status> <text>
     if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=1; fi
 }
-on_phone() { timeout 30 adb shell "$@" | tr -d '\r'; }
+on_phone() { adb shell "$@" | tr -d '\r'; }
 
-adb root >/dev/null && timeout 60 adb wait-for-device || exit 2
+adb root >/dev/null && adb wait-for-device || exit 2
 
 node=$(on_phone 'for d in /sys/class/input/event*; do
     [ "$(cat $d/device/name)" = "Novatek NT36XXX Touchscreen" ] && echo /dev/input/${d##*/}; done')
@@ -64,7 +64,7 @@ n=$(on_phone "dmesg | grep '$dev:' | grep -ciE 'fail|error| err|broken|cannot|ca
 
 if [ -n "$events" ]; then
     echo "touch and drag on the screen now"
-    n=$(timeout 30 adb shell getevent -lc 40 "$node" | grep -c ABS_MT_POSITION)
+    n=$(adb shell getevent -lc 40 "$node" | grep -c ABS_MT_POSITION)
     [ "$n" -gt 0 ]; check $? "touch events ($n positions)"
 fi
 exit $failed

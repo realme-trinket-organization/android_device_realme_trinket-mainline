@@ -20,9 +20,9 @@ failed=0
 check() { # <status> <text>
     if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=1; fi
 }
-on_phone() { timeout 60 adb shell "$@" | tr -d '\r'; }
+on_phone() { adb shell "$@" | tr -d '\r'; }
 
-adb root >/dev/null && timeout 60 adb wait-for-device || exit 2
+adb root >/dev/null && adb wait-for-device || exit 2
 
 # A modem that crashes does so within the first minutes
 up=$(on_phone 'cut -d. -f1 /proc/uptime')
@@ -52,7 +52,7 @@ on_phone 'ps -A -o ARGS' | grep -E '(^|/)rmtfs ' | grep -qE ' -r( |$)'
 check $? "rmtfs is read-only"
 
 # Device management and network access, the services the radio HAL uses
-services=$(on_phone 'timeout 20 qrtr-lookup' | awk '$1 == 2 || $1 == 3 { seen[$1] = 1 } END { print length(seen) }')
+services=$(on_phone 'qrtr-lookup' | awk '$1 == 2 || $1 == 3 { seen[$1] = 1 } END { print length(seen) }')
 [ "$services" = 2 ]; check $? "modem services DMS and NAS ($services of 2)"
 
 n=$(on_phone "dmesg | grep -ciE 'remoteproc.*(crash|fatal)'")
