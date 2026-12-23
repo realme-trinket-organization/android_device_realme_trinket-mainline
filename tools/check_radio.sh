@@ -49,6 +49,11 @@ n=$(on_phone 'logcat -b crash -d' |
     grep -cE 'Process: com\.android\.(phone|dialer)|>>> [^ ]*(radio-service|com\.android\.phone)')
 [ "$n" = 0 ]; check $? "no telephony crash ($n)"
 
+# The radio library asks the HAL some things itself, for the carrier name and
+# the cell list, and drops an answer that comes after the call returned
+n=$(on_phone 'logcat -b all -d' | grep -c "Didn't get result for")
+[ "$n" = 0 ]; check $? "radio library's own queries answered ($n lost)"
+
 states=$(on_phone 'getprop gsm.sim.state')
 operators=$(on_phone 'getprop gsm.operator.alpha')
 echo "SIM states: ${states:-none}, carriers: ${operators:-none}"

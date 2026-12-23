@@ -257,6 +257,48 @@ ScopedAStatus RadioNetwork::getDataRegistrationState(int32_t serial) {
     return ok();
 }
 
+/*
+ * libminradio would answer the next three by asking this HAL for its
+ * registration state, but takes that answer only if it is there when the call
+ * returns, and ours comes from mExec.
+ */
+ScopedAStatus RadioNetwork::getOperator(int32_t serial) {
+    LOG_CALL;
+    mExec.post([this, serial] {
+        if (!QmiModem::get().isReady()) {
+            respond()->getOperatorResponse(errorResponse(serial, RadioError::RADIO_NOT_AVAILABLE),
+                                           {}, {}, {});
+            return;
+        }
+        auto s = queryServing();
+        respond()->getOperatorResponse(noError(serial), s.name, s.name, s.mcc + s.mnc);
+    });
+    return ok();
+}
+
+std::vector<aidl::CellInfo> RadioNetwork::cells() {
+    if (!QmiModem::get().isReady()) return {};
+    auto state = toRegState(queryServing(), true);
+    /* no cell before the modem has registered, and makeCellInfo() aborts on that */
+    if (state.cellIdentity.getTag() == aidl::CellIdentity::noinit) return {};
+    return {minimal::structs::makeCellInfo(state, querySignal())};
+}
+
+ScopedAStatus RadioNetwork::getCellInfoList(int32_t serial) {
+    LOG_CALL;
+    mExec.post([this, serial] { respond()->getCellInfoListResponse(noError(serial), cells()); });
+    return ok();
+}
+
+void RadioNetwork::onUpdatedResponseFunctions() {
+    mExec.post([this] {
+        indicate()->cellInfoList(RadioIndicationType::UNSOLICITED, cells());
+        if (QmiModem::get().isReady()) {
+            indicate()->currentSignalStrength(RadioIndicationType::UNSOLICITED, querySignal());
+        }
+    });
+}
+
 ScopedAStatus RadioNetwork::getVoiceRadioTechnology(int32_t serial) {
     LOG_CALL;
     mExec.post([this, serial] {

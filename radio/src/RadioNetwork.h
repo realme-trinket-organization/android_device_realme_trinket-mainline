@@ -20,6 +20,9 @@ class RadioNetwork : public ::android::hardware::radio::minimal::RadioNetwork {
     ::ndk::ScopedAStatus getVoiceRegistrationState(int32_t serial) override;
     ::ndk::ScopedAStatus getDataRegistrationState(int32_t serial) override;
     ::ndk::ScopedAStatus getVoiceRadioTechnology(int32_t serial) override;
+    ::ndk::ScopedAStatus getOperator(int32_t serial) override;
+    ::ndk::ScopedAStatus getCellInfoList(int32_t serial) override;
+    void onUpdatedResponseFunctions() override;
     ::ndk::ScopedAStatus getSignalStrength(int32_t serial) override;
     ::ndk::ScopedAStatus getNetworkSelectionMode(int32_t serial) override;
     ::ndk::ScopedAStatus setNetworkSelectionModeAutomatic(int32_t serial) override;
@@ -47,6 +50,7 @@ class RadioNetwork : public ::android::hardware::radio::minimal::RadioNetwork {
     ::aidl::android::hardware::radio::network::RegStateResult toRegState(const Serving& s,
                                                                         bool data);
     ::aidl::android::hardware::radio::network::SignalStrength querySignal();
+    std::vector<::aidl::android::hardware::radio::network::CellInfo> cells();
 
     SerialExecutor mExec{"qmiril-net"};
 };
