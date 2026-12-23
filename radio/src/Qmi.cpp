@@ -590,7 +590,7 @@ clients:
 
 /* ---------------- DSDS subscriptions ---------------- */
 
-/* Not in libqmi: TLV 0x01 is the subscription (u8; u32 for DMS) */
+/* Not in libqmi: TLV 0x01 is the subscription (u8 from 0; u32 from 1 for DMS) */
 constexpr guint16 kNasBindSubscription = 0x0045;
 constexpr guint16 kVoiceBindSubscription = 0x0044;
 constexpr guint16 kWmsBindSubscription = 0x004C;
@@ -643,7 +643,10 @@ bool QmiModem::bindSubscription(QmiClient* client, int sub) {
             break;
         case QMI_SERVICE_DMS:
             msg = kDmsBindSubscription;
-            value = {static_cast<uint8_t>(sub), 0, 0, 0};
+            /* a QmiSubscriptionType, as for WDS: 0 is "default", the first one is 1 */
+            value = {static_cast<uint8_t>(sub ? QMI_SUBSCRIPTION_TYPE_SECONDARY
+                                              : QMI_SUBSCRIPTION_TYPE_PRIMARY),
+                     0, 0, 0};
             break;
         default:
             LOG(ERROR) << "no subscription binding for " << qmi_service_get_string(service);
