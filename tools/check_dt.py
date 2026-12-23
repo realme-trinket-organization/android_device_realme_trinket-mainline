@@ -275,6 +275,27 @@ def check_display(check, root, soc, by_phandle):
     check.equal('no display reset', 'resets' in mdss.props, False)
 
 
+def check_audio_dsp(check, soc, by_phandle):
+    adsp = soc.children.get('remoteproc@ab00000')
+    enabled = adsp is not None and adsp.strings('status') == ['okay']
+    check.equal('audio DSP enabled', enabled, True)
+    if not enabled:
+        return
+    # The stock firmware is built to run at this address
+    region = by_phandle[adsp.cells('memory-region')[0]]
+    check.equal('audio DSP memory', region.cells('reg'), [0, 0x76300000, 0, 0x2000000])
+    # Through a link to the modem partition. The protection domain files that
+    # pd-mapper reads are next to the firmware there.
+    check.equal('audio DSP firmware', adsp.strings('firmware-name'),
+                ['qcom/sm6125/realme/trinket/image/adsp_v2.mdt'])
+    apr = adsp.children['glink-edge'].children['apr']
+    check.equal('audio services', sorted(n for n in apr.children if n.startswith('service@')),
+                ['service@3', 'service@4', 'service@7', 'service@8'])
+    # The stream ID the stock system uses for audio
+    dais = apr.children['service@7'].children['dais']
+    check.equal('audio stream ID', dais.cells('iommus')[1:], [0x41, 0])
+
+
 def check_overlay(check, dtb, dtbo, root):
     overlay = parse(dtbo)
     check.equal('overlay properties', overlay.props, {
@@ -311,6 +332,7 @@ def main():
     check_keys(check, root)
     check_screen(check, root)
     check_display(check, root, root.children['soc@0'], by_phandle)
+    check_audio_dsp(check, root.children['soc@0'], by_phandle)
     check_overlay(check, dtb, dtbo, root)
 
     if check.failed:

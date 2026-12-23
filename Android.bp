@@ -9,3 +9,12 @@ soong_namespace {
         "hardware/mainline/qcom",
     ],
 }
+
+// Firmware on the modem partition. pd-mapper reads the protection domain
+// files that are next to it.
+install_symlink {
+    name: "symlink_firmware_realme_trinket_image",
+    vendor: true,
+    installed_location: "firmware/qcom/sm6125/realme/trinket/image",
+    symlink_target: "/vendor/firmware_mnt/image",
+}

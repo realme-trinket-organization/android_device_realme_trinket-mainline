@@ -5,6 +5,15 @@
 
 import /vendor/etc/init/hw/init.mainline.qcom.rc
 
+# Remote processors
+on boot
+    # qcom-common does both only when the modem services are on
+    exec - root -- /vendor/bin/qrtr-cfg 1
+    start vendor.pd-mapper
+
+    # The firmware partition is mounted by now
+    trigger start_all_remoteproc
+
 # Mount
 on fs
     # Mount everything that does not require fsck
