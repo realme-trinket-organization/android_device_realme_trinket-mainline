@@ -74,6 +74,10 @@ PRODUCT_PACKAGES += \
 PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
 
 # Modem
+# Puts together the NV file the modem asks the storage service for
+PRODUCT_PACKAGES += \
+    oppo_nv_compose
+
 # tools/check_modem.sh lists the modem's services with it
 PRODUCT_PACKAGES_DEBUG += \
     qrtr-lookup

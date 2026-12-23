@@ -15,6 +15,18 @@ Device tree for the realme 5 family (SM6125) on the Android common kernel.
 | Anything Qualcomm | `device/mainline/qcom-common/docs/README.md` |
 | Commits, style, review | `code-style`, `git-commit-style`, `general`, `user-preferences` skills |
 
+## Modem NV data
+
+The modem has no IMEI until the storage service serves
+`/oppo/oem_partion`. `oppo_nv/` puts that file together at boot from
+`oppodycnvbk`, `oppostanvbk` and `opporeserve1`, which are only ever
+read. The entries in those partitions are per board; the kernel's
+`oppo-project-info` node says which board this is. The modem reads the
+file with a request for zero sectors.
+
+The file and those partitions hold per-unit data. Keep them off commits,
+logs and the host's shared folders.
+
 ## Hard rules
 
 - Never write to the bootloader partitions, `modem`, `dsp`, `bluetooth`,

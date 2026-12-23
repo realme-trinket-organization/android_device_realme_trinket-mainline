@@ -1,0 +1,20 @@
+# The modem of these phones loads its NV data, IMEI included, from a file that
+# only exists as something put together from three partitions.
+on early-boot
+    mkdir /dev/oppo_nv 0700 root root
+    exec_start vendor.oppo_nv_compose
+
+service vendor.oppo_nv_compose /vendor/bin/oppo_nv_compose /dev/oppo_nv/oem_partion
+    user root
+    group root
+    disabled
+    oneshot
+
+# The storage service of qcom-common, serving that file too
+service vendor.rmtfs /vendor/bin/rmtfs -o /dev/block/by-name -P -r -s -F /oppo/oem_partion=/dev/oppo_nv/oem_partion
+    class core
+    user root
+    group system
+    stdio_to_kmsg
+    disabled
+    override

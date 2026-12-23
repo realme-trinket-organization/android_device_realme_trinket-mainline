@@ -1,0 +1,23 @@
+//
+// SPDX-FileCopyrightText: The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+cc_binary {
+    name: "oppo_nv_compose",
+    vendor: true,
+    srcs: [
+        "compose.cpp",
+        "main.cpp",
+    ],
+    shared_libs: ["libbase"],
+    init_rc: ["rmtfs_oppo.rc"],
+}
+
+cc_test_host {
+    name: "oppo_nv_compose_test",
+    srcs: [
+        "compose.cpp",
+        "compose_test.cpp",
+    ],
+}

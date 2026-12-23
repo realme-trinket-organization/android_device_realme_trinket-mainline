@@ -78,7 +78,16 @@ The modem gets its storage from `rmtfs`, which runs read-only: nothing the
 modem writes is kept, and `modemst1`, `modemst2`, `fsg` and `fsc` do not
 change. Keep it that way. They hold the IMEI and the radio calibration.
 
-The modem also asks for `/oppo/oem_partion`, which `rmtfs` rejects.
+The modem also asks for `/oppo/oem_partion`, the NV data of the board, and has
+no IMEI without it. `oppo_nv/` puts it together at boot from the phone's own
+`oppodycnvbk`, `oppostanvbk` and `opporeserve1`, and `rmtfs` serves it
+read-only. It knows projects 19631, 19632 and 19743. Only a 19743 unit
+provisioned for Indonesia was tried.
+
+Serving that file needs `rmtfs -F`, which upstream does not have. Take
+`hardware/mainline/qcom` from branch `bringup/sm6125` of
+`realme-trinket-organization/android_hardware_mainline_qcom`. With the
+upstream repository `rmtfs` does not start, and the modem gets no storage.
 
 Sensors are off. They need `hexagonrpcd`, and without it the `libssc` backend
 holds up the boot until the watchdog restarts Android, so

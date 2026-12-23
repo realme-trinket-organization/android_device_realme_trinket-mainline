@@ -34,6 +34,11 @@ check $? "telephony features declared"
 baseband=$(on_phone 'getprop gsm.version.baseband')
 [ -n "${baseband//,/}" ]; check $? "baseband version (${baseband:-none})"
 
+# Without the OPPO NV file from the storage service the modem has no IMEI
+n=$(on_phone 'for slot in 0 1; do cmd phone get-imei $slot; done' |
+    sort -u | grep -cE '^Device IMEI: [0-9]{14,}$')
+[ "$n" = 2 ]; check $? "an IMEI of its own for each slot ($n of 2)"
+
 # The dial pad reads the carrier settings as it opens
 on_phone 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -a android.intent.action.DIAL' >/dev/null
 sleep 10
