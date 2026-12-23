@@ -3,9 +3,9 @@
 One tree for realme 5 (RMX1911), 5s (RMX1925), 5i (RMX2030) and 5 NFC
 (RMX1927), all Snapdragon 665 (SM6125). Kernel: Android common kernel 6.18.
 
-Work in progress. Android boots and can be used over adb and scrcpy. There is
-no touch, sound, modem, Wi-Fi or Bluetooth yet, and `/data` is not
-encrypted: do not use it with real accounts.
+Work in progress. Android boots, and the screen and touch work. There is no
+sound, modem, Wi-Fi or Bluetooth yet, and `/data` is not encrypted: do not
+use it with real accounts.
 
 ## Rescue
 
@@ -40,6 +40,23 @@ can not mount `/data` and stays at its boot animation. `tune2fs` can not take
   newer versions of libufdt do not need that.
 
 `tools/check_dt.py` checks both device tree rules.
+
+## Touchscreen
+
+Touch is enabled on the two `nt36525b` panels. It works on `hlt_boe_gg3` and
+is not tested on `hlt_boe`. The Ilitek and the other panels have no touch
+yet: their touchscreen node stays disabled.
+
+The controller has no flash. The driver loads the firmware of the panel from
+`/vendor/firmware/tp` at start and uploads it again each time the screen
+turns on.
+
+`tools/check_touch.sh <serial>` checks the driver on a running phone. With
+`--cycle <count>` it turns the screen off and on first, and with `--events`
+it asks for touches.
+
+Removing the driver module and loading it again often does not find the
+controller. Restart the phone instead.
 
 ## Stage 1 results
 
