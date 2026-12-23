@@ -105,3 +105,6 @@ TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/configs/fstab.realme_trinket
 TARGET_RECOVERY_PIXEL_FORMAT := BGRX_8888
 # The screen flickers until it is switched off and on once after the bootloader
 TARGET_RECOVERY_UI_BLANK_UNBLANK_ON_INIT := true
+# The panel driver names the backlight after the DSI device, on every panel
+TARGET_RECOVERY_UI_BRIGHTNESS_FILE := /sys/class/backlight/5e94000.dsi.0/brightness
+TARGET_RECOVERY_UI_MAX_BRIGHTNESS_FILE := /sys/class/backlight/5e94000.dsi.0/max_brightness
