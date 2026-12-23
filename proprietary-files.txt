@@ -2,3 +2,7 @@
 
 # GPU - firmware (signed by OPPO)
 vendor/firmware/a610_zap.elf:vendor/firmware/qcom/sm6125/realme/trinket/a610_zap.mbn
+
+# Touchscreen - firmware
+vendor/firmware/tp/19631/nt_hlt_fw.bin
+vendor/firmware/tp/19743/nt_hltg_fw.bin
