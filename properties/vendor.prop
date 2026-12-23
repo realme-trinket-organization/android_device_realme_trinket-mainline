@@ -14,6 +14,8 @@ persist.sys.zram_enabled=1
 
 # Telephony
 # Dual SIM dual standby: the modem runs both subscriptions. Network mode 9
-# is LTE, WCDMA and GSM.
+# is LTE, WCDMA and GSM. The framework assumes one physical slot, and the
+# phone process crashes when the radio HAL reports the second.
 persist.radio.multisim.config=dsds
 ro.telephony.default_network=9,9
+ro.telephony.sim_slots.count=2

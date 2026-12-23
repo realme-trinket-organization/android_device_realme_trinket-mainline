@@ -34,6 +34,12 @@ check $? "telephony features declared"
 baseband=$(on_phone 'getprop gsm.version.baseband')
 [ -n "${baseband//,/}" ]; check $? "baseband version (${baseband:-none})"
 
+# The dial pad reads the carrier settings as it opens
+on_phone 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -a android.intent.action.DIAL' >/dev/null
+sleep 10
+on_phone 'dumpsys activity activities | grep ResumedActivity' | grep -q dialer
+check $? "dialer opens"
+
 n=$(on_phone 'logcat -b crash -d' |
     grep -cE 'Process: com\.android\.(phone|dialer)|>>> [^ ]*(radio-service|com\.android\.phone)')
 [ "$n" = 0 ]; check $? "no telephony crash ($n)"
