@@ -43,6 +43,20 @@ class SerialExecutor {
     std::thread mThread;
 };
 
+/*
+ * What the IPA driver publishes about its data path, under the IPA network
+ * interface in sysfs. Empty when there is no such file.
+ */
+std::string ipaAttribute(const char* name);
+
+/*
+ * The IPA pipes of the modem's end of the data path, for DPM. The modem
+ * receives on the pipe the AP sends on and the other way round. The
+ * properties hw_rx and hw_tx under persist.vendor.qmiril.data. override.
+ */
+uint32_t ipaModemRxEndpoint();
+uint32_t ipaModemTxEndpoint();
+
 class QmiModem {
   public:
     static QmiModem& get();

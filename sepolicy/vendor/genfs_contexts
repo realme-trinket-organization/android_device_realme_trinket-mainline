@@ -1,0 +1,5 @@
+# IPA: the netdev is labeled like any other, the data path attributes are
+# the radio HAL's
+genfscon sysfs /devices/platform/soc@0/5840000.ipa/feature u:object_r:vendor_sysfs_ipa:s0
+genfscon sysfs /devices/platform/soc@0/5840000.ipa/modem   u:object_r:vendor_sysfs_ipa:s0
+genfscon sysfs /devices/platform/soc@0/5840000.ipa/net     u:object_r:sysfs_net:s0

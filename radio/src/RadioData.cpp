@@ -8,8 +8,10 @@
  *   persist.vendor.qmiril.data.ifname      rmnet_data0  (rmnet mux netdev)
  *   persist.vendor.qmiril.data.mux_id      1
  *   persist.vendor.qmiril.data.ep_iface    1            (embedded endpoint)
- *   persist.vendor.qmiril.data.hw_rx/hw_tx 4 / 5
+ *   persist.vendor.qmiril.data.hw_rx/hw_tx from the IPA driver, else 4 / 5
  *   persist.vendor.qmiril.data.qmap        1            (0: raw IP, no mux)
+ *   persist.vendor.qmiril.data.dl_proto    QMAPv4 when the IPA driver offloads
+ *                                          checksums in that format, else QMAP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -179,6 +181,17 @@ static void endNest(NlReq* req, struct rtattr* nest) {
     nest->rta_len = reinterpret_cast<char*>(req) + req->nh.nlmsg_len - reinterpret_cast<char*>(nest);
 }
 
+/*
+ * IPA 4.x before 4.5 is set up for checksum offload with MAPv4 headers in both
+ * directions; the driver says so in sysfs.
+ */
+static QmiWdaDataAggregationProtocol dlProtocol() {
+    const bool mapv4 = ipaAttribute("feature/rx_offload") == "MAPv4";
+    return static_cast<QmiWdaDataAggregationProtocol>(
+            propInt("dl_proto", mapv4 ? QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV4
+                                      : QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP));
+}
+
 /* ip link add link <parent> name <name> type rmnet mux_id <id> */
 static bool createRmnet(const std::string& parent, const std::string& name, uint16_t muxId) {
     if (if_nametoindex(name.c_str()) != 0) return true;
@@ -207,12 +220,14 @@ static bool createRmnet(const std::string& parent, const std::string& name, uint
     struct ifla_rmnet_flags flags = {
             .flags = RMNET_FLAGS_INGRESS_DEAGGREGATION | RMNET_FLAGS_INGRESS_MAP_COMMANDS,
             .mask = RMNET_FLAGS_INGRESS_DEAGGREGATION | RMNET_FLAGS_INGRESS_MAP_COMMANDS |
-                    RMNET_FLAGS_INGRESS_MAP_CKSUMV4,
+                    RMNET_FLAGS_INGRESS_MAP_CKSUMV4 | RMNET_FLAGS_EGRESS_MAP_CKSUMV4,
     };
-    /* QMAPv3 downlink carries a checksum trailer */
-    if (propInt("dl_proto", QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP) ==
-        QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV3)
+    /* QMAPv3 downlink carries a checksum trailer, QMAPv4 both directions */
+    const auto proto = dlProtocol();
+    if (proto == QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV3)
         flags.flags |= RMNET_FLAGS_INGRESS_MAP_CKSUMV4;
+    if (proto == QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV4)
+        flags.flags |= RMNET_FLAGS_INGRESS_MAP_CKSUMV4 | RMNET_FLAGS_EGRESS_MAP_CKSUMV4;
     addAttr(&req, IFLA_RMNET_FLAGS, &flags, sizeof(flags));
     endNest(&req, data);
     endNest(&req, linkinfo);
@@ -327,8 +342,10 @@ bool RadioData::prepareDataPath() {
     const int epIface = propInt("ep_iface", 1);
     const bool qmap = propInt("qmap", 1) != 0;
 
-    /* DPM: tell the modem which embedded endpoint carries data
-     * (normally already done by QmiModem together with DATA5_CNTL) */
+    /* DPM: tell the modem which embedded endpoint carries data. QmiModem does
+     * it together with DATA5_CNTL on modems behind the QMUX port; over QRTR
+     * alone it is left to here. */
+    if (!m.dpm && !m.dpmPortOpen) m.dpm = QMI_CLIENT_DPM(m.allocateExtra(QMI_SERVICE_DPM));
     if (m.dpm && !m.dpmPortOpen) {
         g_autoptr(GError) err = nullptr;
         auto* in = qmi_message_dpm_open_port_input_new();
@@ -337,14 +354,19 @@ bool RadioData::prepareDataPath() {
         QmiMessageDpmOpenPortInputHardwareDataPortsElement e{
                 .endpoint_type = QMI_DATA_ENDPOINT_TYPE_EMBEDDED,
                 .interface_number = static_cast<guint32>(epIface),
-                .rx_endpoint_number = static_cast<guint32>(propInt("hw_rx", 4)),
-                .tx_endpoint_number = static_cast<guint32>(propInt("hw_tx", 5)),
+                .rx_endpoint_number = ipaModemRxEndpoint(),
+                .tx_endpoint_number = ipaModemTxEndpoint(),
         };
         g_array_append_val(hw, e);
         qmi_message_dpm_open_port_input_set_hardware_data_ports(in, hw, nullptr);
         auto out = QMI_SYNC(dpm, open_port, m.dpm, in, &err);
         qmi_message_dpm_open_port_input_unref(in);
-        if (!out) LOG(WARNING) << "dpm open_port: " << err->message;
+        if (!out) {
+            LOG(WARNING) << "dpm open_port: " << err->message;
+        } else {
+            LOG(INFO) << "DPM data port: modem rx " << ipaModemRxEndpoint() << " tx "
+                      << ipaModemTxEndpoint() << " (ep iface " << epIface << ")";
+        }
     }
 
     /* WDA: raw IP, QMAP aggregation */
@@ -356,16 +378,16 @@ bool RadioData::prepareDataPath() {
         qmi_message_wda_set_data_format_input_set_link_layer_protocol(
                 in, QMI_WDA_LINK_LAYER_PROTOCOL_RAW_IP, nullptr);
         /*
-         * QMAP both ways (QMAPv3 downlink needs IPA checksum offload,
-         * which the kernel driver does not set up), one datagram of at
-         * most 2048 bytes per transfer (the IPA receive buffers are
-         * smaller than the modem's default aggregate size).
+         * QMAP both ways, one datagram of at most 2048 bytes per transfer
+         * (the IPA receive buffers are smaller than the modem's default
+         * aggregate size). Checksum offload (QMAPv4) goes both ways or not
+         * at all; QMAPv3 is a downlink format only.
          */
-        auto ul = qmap ? QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP
-                       : QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED;
-        auto dl = qmap ? static_cast<QmiWdaDataAggregationProtocol>(
-                                 propInt("dl_proto", QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP))
-                       : QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED;
+        auto dl = qmap ? dlProtocol() : QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED;
+        auto ul = !qmap ? QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED
+                  : dl == QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV4
+                          ? QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV4
+                          : QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP;
         qmi_message_wda_set_data_format_input_set_uplink_data_aggregation_protocol(in, ul, nullptr);
         qmi_message_wda_set_data_format_input_set_downlink_data_aggregation_protocol(in, dl,
                                                                                       nullptr);

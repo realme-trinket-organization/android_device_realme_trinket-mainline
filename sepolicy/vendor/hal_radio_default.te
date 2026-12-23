@@ -5,5 +5,6 @@ allow hal_radio_default self:netlink_route_socket { create_socket_perms_no_ioctl
 allow hal_radio_default self:udp_socket create_socket_perms;
 allowxperm hal_radio_default self:udp_socket ioctl { SIOCGIFFLAGS SIOCSIFFLAGS SIOCGIFMTU SIOCSIFMTU };
 allow hal_radio_default self:capability { net_admin net_raw };
+r_dir_file(hal_radio_default, vendor_sysfs_ipa)
 
 set_prop(hal_radio_default, vendor_qmiril_prop)

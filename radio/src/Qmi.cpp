@@ -11,7 +11,10 @@
 #include <cerrno>
 #include <cstring>
 
+#include <android-base/file.h>
+#include <android-base/parseint.h>
 #include <android-base/properties.h>
+#include <android-base/strings.h>
 
 #include <android-base/logging.h>
 
@@ -182,6 +185,29 @@ static int dataPropInt(const char* name, int def) {
     return android::base::GetIntProperty(std::string("persist.vendor.qmiril.data.") + name, def);
 }
 
+std::string ipaAttribute(const char* name) {
+    const std::string iface =
+            android::base::GetProperty("persist.vendor.qmiril.data.ipa_iface", "rmnet_ipa0");
+    std::string value;
+    if (!android::base::ReadFileToString("/sys/class/net/" + iface + "/device/" + name, &value))
+        return "";
+    return android::base::Trim(value);
+}
+
+static uint32_t ipaEndpoint(const char* prop, const char* attribute, uint32_t def) {
+    uint32_t id = def;
+    if (!android::base::ParseUint(ipaAttribute(attribute), &id)) id = def;
+    return dataPropInt(prop, id);
+}
+
+uint32_t ipaModemRxEndpoint() {
+    return ipaEndpoint("hw_rx", "modem/tx_endpoint_id", 4);
+}
+
+uint32_t ipaModemTxEndpoint() {
+    return ipaEndpoint("hw_tx", "modem/rx_endpoint_id", 5);
+}
+
 QmiClient* QmiModem::allocateOn(QmiDevice* device, QmiService service, bool required) {
     g_autoptr(GError) err = nullptr;
     GAsyncResult* res = call([&](GAsyncReadyCallback cb, gpointer ud) {
@@ -333,16 +359,11 @@ bool QmiModem::openQmuxPort() {
 
     g_autoptr(GArray) hw =
             g_array_new(FALSE, FALSE, sizeof(QmiMessageDpmOpenPortInputHardwareDataPortsElement));
-    /*
-     * The IPA pipe numbers are named from the IPA's side: "rx" is the pipe
-     * the IPA receives from us (APPS_LAN_WAN_PROD, our TX endpoint 4) and
-     * "tx" the pipe it sends us data on (APPS_WAN_CONS, endpoint 5).
-     */
     QmiMessageDpmOpenPortInputHardwareDataPortsElement h{
             .endpoint_type = QMI_DATA_ENDPOINT_TYPE_EMBEDDED,
             .interface_number = static_cast<guint32>(dataPropInt("ep_iface", 1)),
-            .rx_endpoint_number = static_cast<guint32>(dataPropInt("hw_rx", 4)),
-            .tx_endpoint_number = static_cast<guint32>(dataPropInt("hw_tx", 5)),
+            .rx_endpoint_number = ipaModemRxEndpoint(),
+            .tx_endpoint_number = ipaModemTxEndpoint(),
     };
     g_array_append_val(hw, h);
     qmi_message_dpm_open_port_input_set_hardware_data_ports(in, hw, nullptr);

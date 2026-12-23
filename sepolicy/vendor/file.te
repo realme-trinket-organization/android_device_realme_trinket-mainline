@@ -1,0 +1,2 @@
+# What the IPA driver says about its data path
+type vendor_sysfs_ipa, fs_type, sysfs_type;
