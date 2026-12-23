@@ -324,6 +324,33 @@ def check_modem(check, root, soc, by_phandle):
     check.equal('modem shared memory client', shared.cells('qcom,client-id'), [1])
 
 
+def check_sound(check, root, soc):
+    card = root.children.get('sound')
+    check.equal('sound card', card is not None, True)
+    if card is None:
+        return
+    check.equal('sound card compatible', card.strings('compatible'), ['qcom,sm6125-sndcard'])
+    # The UCM profile is found by the driver and this name
+    check.equal('sound card name', card.strings('model'), ['realme-trinket'])
+    # The codec macros and their SoundWire masters
+    for name in ('codec@a440000', 'soundwire@a450000', 'codec@a460000',
+                 'soundwire@a470000', 'codec@a4a0000'):
+        node = soc.children.get(name)
+        enabled = node is not None and node.props.get('status', b'okay\0') == b'okay\0'
+        check.equal(f'{name} enabled', enabled, True)
+    # The DSP firmware refuses votes for the LPASS core and codec blocks, and a
+    # macro that asks for one never probes
+    for name in ('codec@a440000', 'codec@a460000', 'codec@a4a0000'):
+        clocks = set(soc.children[name].strings('clock-names'))
+        check.equal(f'{name} power votes', sorted(clocks & {'macro', 'dcodec'}), [])
+    codec = root.children['audio-codec']
+    check.equal('codec reset pin', codec.cells('reset-gpios')[1:], [120, 1])
+    amp = root.children['audio-amplifier']
+    check.equal('speaker amplifier pin', amp.cells('mode-gpios')[1:], [94, 0])
+    # Three pulses select the mode the stock system uses
+    check.equal('speaker amplifier mode', amp.cells('awinic,mode'), [3])
+
+
 def check_overlay(check, dtb, dtbo, root):
     overlay = parse(dtbo)
     check.equal('overlay properties', overlay.props, {
@@ -362,6 +389,7 @@ def main():
     check_display(check, root, root.children['soc@0'], by_phandle)
     check_audio_dsp(check, root.children['soc@0'], by_phandle)
     check_modem(check, root, root.children['soc@0'], by_phandle)
+    check_sound(check, root, root.children['soc@0'])
     check_overlay(check, dtb, dtbo, root)
 
     if check.failed:

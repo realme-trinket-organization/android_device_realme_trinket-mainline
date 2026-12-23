@@ -61,7 +61,12 @@ controller. Restart the phone instead.
 ## Audio DSP and modem
 
 Both run the stock firmware from the modem partition, reached through the link
-`/vendor/firmware/qcom/sm6125/realme/trinket/image`. There is no sound card yet.
+`/vendor/firmware/qcom/sm6125/realme/trinket/image`.
+
+The sound card drives the earpiece, the speaker and the built-in mic, through the
+ALSA UCM profile in `configs/audio/ucm/`. Call audio and the headset are not
+done. The second mic, if the phone has one, is not routed: the stock system does
+not use it either.
 
 The radio layer in `radio/` is cherry-picked from the OnePlus 2 port,
 `msm8994-mainline/android_device_oneplus_oneplus2_mainline`. It talks QMI to the

@@ -38,7 +38,125 @@ state=$(on_phone "cat $dsp/state")
 services=$(on_phone 'ls -d /sys/bus/aprbus/devices/*/driver 2>/dev/null | wc -l')
 [ "$services" = 4 ]; check $? "audio services with a driver ($services of 4)"
 
+# Android does not mount debugfs on its own
+on_phone 'mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug'
+
+# The sound card, and nothing of it still waiting for a supplier
+on_phone 'cat /proc/asound/cards' | grep -q 'realme-trinket'
+check $? "sound card"
+n=$(on_phone 'grep -ciE "sound|codec|amplifier" /sys/kernel/debug/devices_deferred')
+[ "$n" = 0 ]; check $? "no audio device deferred ($n)"
+
+# The card appears late in the boot, and the HAL has to take it with its profile
+n=$(on_phone 'dumpsys android.hardware.audio.core.IModule/default' |
+    grep -cE '"(Speaker|Earpiece|Built-In Mic)".*ucm=')
+[ "$n" = 3 ]; check $? "audio HAL drives speaker, earpiece and mic ($n of 3)"
+
+# The speaker amplifier must be off while nothing plays
+state=$(on_phone 'cat "/sys/kernel/debug/asoc/realme-trinket/audio-amplifier/dapm/SpkrAmp DRV"' 2>/dev/null |
+    head -n 1)
+[[ $state == *Off* ]]; check $? "speaker amplifier off when idle (got: ${state:-no amplifier})"
+
 n=$(on_phone "dmesg | grep -ciE 'remoteproc.*(crash|fatal)'")
 [ "$n" = 0 ]; check $? "no DSP crash ($n)"
+
+# Sound has to come out. With the profile's own settings, play a tone on each
+# output and look for it in what the built-in mic records. Needs a quiet room
+work=$(mktemp -d)
+trap 'rm -rf "$work"; on_phone "rm -rf /data/local/tmp/check_audio"' EXIT
+on_phone 'cat /vendor/etc/alsa/ucm2/conf.d/sm6125/HiFi.conf' >"$work/HiFi.conf"
+python3 -I - "$work" <<'EOF'
+import math, re, struct, sys, wave
+
+work = sys.argv[1]
+sequences, pcm, section, kind = {}, {}, None, None
+for line in map(str.strip, open(f"{work}/HiFi.conf")):
+    if m := re.match(r'Section(?:Verb|Device\."(.+)")', line):
+        section = m[1] or "verb"
+    elif m := re.match(r"(Enable|Disable)Sequence", line):
+        kind = m[1]
+    elif m := re.match(r"""cset "name='(.+)' (.+)"$""", line):
+        sequences.setdefault((section, kind), []).append(m.groups())
+    elif m := re.match(r'(?:Playback|Capture)PCM ".*,(\d+)"', line):
+        pcm[section] = m[1]
+
+def apply(device, kind="Enable"):
+    return [f"tinymix2 -D 0 set '{name}' '{value}' >/dev/null"
+            for name, value in sequences.get((device, kind), [])]
+
+def record(name):
+    return (f"tinycap2 {name}.wav -D 0 -d {pcm['Mic']} -c 1 -r 48000 -b 16"
+            " -t 1 >/dev/null")
+
+controls = sorted({name for s in sequences.values() for name, _ in s})
+script = [
+    "cd /data/local/tmp/check_audio",
+    'cur() { v=$(tinymix2 -D 0 get "$1"); case "$v" in On) echo 1 ;;'
+    ' Off) echo 0 ;; *"> "*) v=${v#*> }; echo "${v%%,*}" ;;'
+    ' *) echo "${v%% *}" ;; esac; }',
+]
+script += [f"s{i}=$(cur '{name}')" for i, name in enumerate(controls)]
+for device in ("Speaker", "Earpiece", "Mic"):
+    script += apply(device, "Disable")
+script += apply("verb") + apply("Mic") + ["sleep 1", record("silence")]
+for device in ("Speaker", "Earpiece"):
+    script += apply(device)
+    script += [f"tinyplay2 tone.wav -D 0 -d {pcm[device]} >/dev/null &",
+               "sleep 0.5", record(device), "wait"]
+    script += apply(device, "Disable")
+script += apply("Mic", "Disable")
+script += [f"tinymix2 -D 0 set '{name}' \"$s{i}\" >/dev/null"
+           for i, name in enumerate(controls)]
+open(f"{work}/run.sh", "w").write("\n".join(script) + "\n")
+
+with wave.open(f"{work}/tone.wav", "wb") as w:
+    w.setparams((1, 2, 48000, 0, "NONE", ""))
+    w.writeframes(b"".join(
+        struct.pack("<h", int(8192 * math.sin(2 * math.pi * i / 48)))
+        for i in range(3 * 48000)))
+EOF
+on_phone 'mkdir -p /data/local/tmp/check_audio'
+timeout 60 adb push "$work/tone.wav" "$work/run.sh" /data/local/tmp/check_audio/ >/dev/null
+on_phone 'sh /data/local/tmp/check_audio/run.sh'
+for name in silence Speaker Earpiece; do
+    timeout 60 adb pull "/data/local/tmp/check_audio/$name.wav" "$work/" >/dev/null 2>&1
+done
+python3 -I - "$work" <<'EOF' || failed=1
+import math, struct, sys, wave
+
+failed = 0
+
+def check(ok, text):
+    global failed
+    failed |= not ok
+    print("PASS" if ok else "FAIL", text)
+
+def load(name):
+    try:
+        with wave.open(f"{sys.argv[1]}/{name}.wav") as w:
+            data = w.readframes(w.getnframes())
+    except (OSError, EOFError, wave.Error):
+        return ()
+    # The middle half second, clear of the clicks at both ends
+    return struct.unpack(f"<{len(data) // 2}h", data)[12000:36000]
+
+def tone(samples):
+    """Amplitude of the 1 kHz part."""
+    if not samples:
+        return 0.0
+    re = sum(s * math.cos(2 * math.pi * i / 48) for i, s in enumerate(samples))
+    im = sum(s * math.sin(2 * math.pi * i / 48) for i, s in enumerate(samples))
+    return 2 * math.hypot(re, im) / len(samples)
+
+silence = load("silence")
+rms = math.sqrt(sum(s * s for s in silence) / len(silence)) if silence else 0
+check(rms > 0, f"the built-in mic records (noise level {rms:.0f})")
+for name in ("Speaker", "Earpiece"):
+    level = tone(load(name))
+    gain = 20 * math.log10(max(level, 0.01) / max(tone(silence), 0.01))
+    check(gain >= 20 and level >= 10,
+          f"the mic hears the {name.lower()} (tone {level:.0f}, {gain:+.0f} dB)")
+sys.exit(failed)
+EOF
 
 exit $failed

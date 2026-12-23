@@ -32,6 +32,12 @@ $(call inherit-product, frameworks/native/build/phone-xhdpi-4096-dalvik-heap.mk)
 # Disable
 TARGET_SUPPORTS_SUSPEND ?= false
 
+# Audio
+# The card's ALSA UCM profile: how to switch between its outputs and the mic
+PRODUCT_COPY_FILES += \
+    $(foreach f,realme-trinket HiFi,\
+        $(DEVICE_PATH)/configs/audio/ucm/$(f).conf:$(TARGET_COPY_OUT_VENDOR)/etc/alsa/ucm2/conf.d/sm6125/$(f).conf)
+
 # Dynamic partitions
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 
