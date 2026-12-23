@@ -158,6 +158,8 @@ class QmiModem {
     QmiClient* allocateOn(QmiDevice* device, QmiService service, bool required);
     void setupSubscriptions();
     bool openQmuxPort();
+    bool openQrtrDirect();
+    void useDevice(QmiDevice* device);
     void closeQmux();
     Subscription mSubs[kSubs];
     std::mutex mStandbyLock;
@@ -169,7 +171,7 @@ class QmiModem {
     std::thread mConnectThread;
     QrtrBus* mBus = nullptr;
     QmiDevice* mQrtrDevice = nullptr; /* DPM */
-    QmiDevice* mDevice = nullptr;     /* QMUX on /dev/wwan0qmi0 */
+    QmiDevice* mDevice = nullptr;     /* QRTR, or QMUX on /dev/wwan0qmi0 */
     QmiMessage* sendRaw(QmiMessage* req, GError** error, guint timeoutSec);
     std::mutex mRawLock;
     std::map<QmiService, guint8> mRawCids;

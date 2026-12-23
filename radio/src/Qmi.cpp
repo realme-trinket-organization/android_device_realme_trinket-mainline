@@ -395,6 +395,82 @@ bool QmiModem::openQmuxPort() {
     return true;
 }
 
+/* The connection all clients are allocated on */
+void QmiModem::useDevice(QmiDevice* device) {
+    mDevice = device;
+    runOnLoop([this, device] {
+        g_signal_connect(device, QMI_DEVICE_SIGNAL_INDICATION,
+                         G_CALLBACK(+[](QmiDevice*, GByteArray* message, gpointer self) {
+                             static_cast<QmiModem*>(self)->dispatchRawIndication(
+                                     reinterpret_cast<QmiMessage*>(message));
+                         }),
+                         this);
+    });
+    /*
+     * The connection goes away when the modem stops or restarts. Start
+     * over from scratch (init restarts the service): the DPM port has to
+     * be opened again and every client reallocated.
+     */
+    runOnLoop([device] {
+        g_signal_connect(device, QMI_DEVICE_SIGNAL_REMOVED,
+                         G_CALLBACK(+[](QmiDevice*, gpointer) {
+                             LOG(ERROR) << "modem connection removed, restarting";
+                             _exit(1);
+                         }),
+                         nullptr);
+    });
+}
+
+/*
+ * SM6125 and later offer every service over QRTR. Older modems, like the
+ * msm8994's, only announce DPM and a few others there and hide the rest
+ * behind the QMUX port.
+ */
+bool QmiModem::openQrtrDirect() {
+    g_autoptr(GError) err = nullptr;
+    GAsyncResult* res = call([this](GAsyncReadyCallback cb, gpointer ud) {
+        qrtr_bus_wait_for_node(mBus, 0, 10000, nullptr, cb, ud);
+    });
+    if (!res) return false;
+    g_autoptr(QrtrNode) node = qrtr_bus_wait_for_node_finish(mBus, res, &err);
+    g_object_unref(res);
+    if (!node) return false;
+
+    g_autoptr(GArray) services = g_array_new(FALSE, FALSE, sizeof(guint32));
+    const guint32 dmsService = QMI_SERVICE_DMS;
+    g_array_append_val(services, dmsService);
+    res = call([&](GAsyncReadyCallback cb, gpointer ud) {
+        qrtr_node_wait_for_services(node, services, 3000, nullptr, cb, ud);
+    });
+    if (!res) return false;
+    const gboolean offered = qrtr_node_wait_for_services_finish(node, res, &err);
+    g_object_unref(res);
+    if (!offered) return false;
+
+    res = call([&](GAsyncReadyCallback cb, gpointer ud) {
+        qmi_device_new_from_node(node, nullptr, cb, ud);
+    });
+    if (!res) return false;
+    QmiDevice* device = qmi_device_new_from_node_finish(res, &err);
+    g_object_unref(res);
+    if (!device) {
+        LOG(ERROR) << "QRTR QmiDevice: " << err->message;
+        return false;
+    }
+    res = call([device](GAsyncReadyCallback cb, gpointer ud) {
+        qmi_device_open(device, QMI_DEVICE_OPEN_FLAGS_NONE, 15, nullptr, cb, ud);
+    });
+    const gboolean opened = res && qmi_device_open_finish(device, res, &err);
+    if (res) g_object_unref(res);
+    if (!opened) {
+        LOG(ERROR) << "QRTR open: " << (err ? err->message : "timeout");
+        g_object_unref(device);
+        return false;
+    }
+    useDevice(device);
+    return true;
+}
+
 bool QmiModem::connectOnce() {
     g_autoptr(GError) err = nullptr;
 
@@ -410,6 +486,8 @@ bool QmiModem::connectOnce() {
             return false;
         }
     }
+
+    if (access(kQmuxPath, F_OK) != 0 && openQrtrDirect()) goto clients;
 
     /* 1. QRTR device + DPM client, only while DATA5_CNTL is missing */
     if (access(kQmuxPath, F_OK) == 0) goto qmux;
@@ -489,30 +567,10 @@ qmux:
             g_object_unref(device);
             return false;
         }
-        mDevice = device;
-        runOnLoop([this, device] {
-            g_signal_connect(device, QMI_DEVICE_SIGNAL_INDICATION,
-                             G_CALLBACK(+[](QmiDevice*, GByteArray* message, gpointer self) {
-                                 static_cast<QmiModem*>(self)->dispatchRawIndication(
-                                         reinterpret_cast<QmiMessage*>(message));
-                             }),
-                             this);
-        });
-        /*
-         * The port goes away when the modem stops or restarts. Start over
-         * from scratch (init restarts the service): the DPM port has to be
-         * opened again and every client reallocated.
-         */
-        runOnLoop([device] {
-            g_signal_connect(device, QMI_DEVICE_SIGNAL_REMOVED,
-                             G_CALLBACK(+[](QmiDevice*, gpointer) {
-                                 LOG(ERROR) << kQmuxPath << " removed, restarting";
-                                 _exit(1);
-                             }),
-                             nullptr);
-        });
+        useDevice(device);
     }
 
+clients:
     dms = QMI_CLIENT_DMS(allocate(QMI_SERVICE_DMS, true));
     nas = QMI_CLIENT_NAS(allocate(QMI_SERVICE_NAS, true));
     uim = QMI_CLIENT_UIM(allocate(QMI_SERVICE_UIM, true));
@@ -524,7 +582,7 @@ qmux:
     voice = QMI_CLIENT_VOICE(allocate(QMI_SERVICE_VOICE, false));
     wds = QMI_CLIENT_WDS(allocate(QMI_SERVICE_WDS, false));
     wda = QMI_CLIENT_WDA(allocate(QMI_SERVICE_WDA, false));
-    LOG(INFO) << "QMI clients on " << kQmuxPath << ": dms nas uim" << (wms ? " wms" : "")
+    LOG(INFO) << "QMI clients: dms nas uim" << (wms ? " wms" : "")
               << (voice ? " voice" : "") << (wds ? " wds" : "") << (wda ? " wda" : "");
     setupSubscriptions();
     return true;
