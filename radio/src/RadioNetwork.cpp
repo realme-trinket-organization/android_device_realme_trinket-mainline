@@ -11,6 +11,7 @@
 
 #include <aidl/android/hardware/radio/RadioAccessFamily.h>
 #include <aidl/android/hardware/radio/RadioConst.h>
+#include <android-base/parseint.h>
 #include <libminradio/debug.h>
 #include <libminradio/network/structs.h>
 #include <libminradio/response.h>
@@ -87,6 +88,45 @@ void RadioNetwork::setupIndications() {
     indicate()->networkStateChanged(RadioIndicationType::UNSOLICITED);
 }
 
+/* libqmi's qmi-enums-nas.h lacks extern "C", so C++ can not link its own
+ * declaration of this one */
+extern "C" gchar* qmiNetworkName(
+        QmiNasNetworkDescriptionEncoding encoding,
+        const GArray* array) __asm__("qmi_nas_read_string_from_network_description_encoded_array");
+
+/* The modem's name for a network: from NITZ, the SIM's tables or its own list */
+std::string RadioNetwork::operatorName(const std::string& mcc, const std::string& mnc) {
+    uint16_t m = 0, n = 0;
+    if (!android::base::ParseUint(mcc, &m) || !android::base::ParseUint(mnc, &n)) return "";
+    auto* in = qmi_message_nas_get_plmn_name_input_new();
+    qmi_message_nas_get_plmn_name_input_set_plmn(in, m, n, nullptr);
+    /* also when the SIM would rather have its provider's name shown */
+    qmi_message_nas_get_plmn_name_input_set_always_send_plmn_name(in, TRUE, nullptr);
+    if (mnc.size() == 3)
+        qmi_message_nas_get_plmn_name_input_set_mnc_pcs_digit_include_status(in, TRUE, nullptr);
+    g_autoptr(GError) err = nullptr;
+    auto out = QMI_SYNC(nas, get_plmn_name, nas(), in, &err);
+    qmi_message_nas_get_plmn_name_input_unref(in);
+    if (!out) {
+        LOG(WARNING) << "get_plmn_name: " << err->message;
+        return "";
+    }
+    QmiNasNetworkDescriptionEncoding shortCoding, longCoding;
+    GArray* shortName = nullptr;
+    GArray* longName = nullptr;
+    if (!qmi_message_nas_get_plmn_name_output_get_3gpp_eons_plmn_name(
+                out.get(), nullptr, nullptr, &shortCoding, nullptr, nullptr, &shortName,
+                &longCoding, nullptr, nullptr, &longName, nullptr))
+        return "";
+    for (auto [coding, bytes] :
+         {std::pair(longCoding, longName), std::pair(shortCoding, shortName)}) {
+        if (!bytes || !bytes->len) continue;
+        g_autofree gchar* text = qmiNetworkName(coding, bytes);
+        if (text && *text) return text;
+    }
+    return "";
+}
+
 RadioNetwork::Serving RadioNetwork::queryServing() {
     Serving s;
     g_autoptr(GError) err = nullptr;
@@ -118,7 +158,7 @@ RadioNetwork::Serving RadioNetwork::queryServing() {
                 out.get(), &m2, &n2, &pcs, nullptr);
         s.mcc = std::format("{:03}", mcc);
         s.mnc = pcs ? std::format("{:03}", mnc) : std::format("{:02}", mnc);
-        s.name = desc ? desc : "";
+        s.name = operatorName(s.mcc, s.mnc);
     }
     guint32 cid = 0;
     guint16 lac = 0, tac = 0;

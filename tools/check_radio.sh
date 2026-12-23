@@ -57,6 +57,8 @@ n=$(on_phone 'logcat -b all -d' | grep -c "Didn't get result for")
 states=$(on_phone 'getprop gsm.sim.state')
 operators=$(on_phone 'getprop gsm.operator.alpha')
 echo "SIM states: ${states:-none}, carriers: ${operators:-none}"
+# Names come packed in 7-bit characters and can not be shown as they are
+[ "$(wc -l <<<"$operators")" = 1 ]; check $? "carrier names are decoded"
 if [ "$sims" -gt 0 ]; then
     n=$(tr ',' '\n' <<<"$states" | grep -cE '^(LOADED|READY)$')
     [ "$n" = "$sims" ]; check $? "SIMs ready ($n of $sims)"
