@@ -148,33 +148,68 @@ RadioNetwork::Serving RadioNetwork::queryServing() {
     if (qmi_message_nas_get_serving_system_output_get_roaming_indicator(out.get(), &roam, nullptr))
         s.roaming = roam == QMI_NAS_ROAMING_INDICATOR_STATUS_ON;
 
-    guint16 mcc = 0, mnc = 0;
-    const gchar* desc = nullptr;
-    if (qmi_message_nas_get_serving_system_output_get_current_plmn(out.get(), &mcc, &mnc, &desc,
-                                                                   nullptr)) {
-        gboolean pcs = FALSE;
-        guint16 m2, n2;
-        qmi_message_nas_get_serving_system_output_get_mnc_pcs_digit_include_status(
-                out.get(), &m2, &n2, &pcs, nullptr);
-        s.mcc = std::format("{:03}", mcc);
-        s.mnc = pcs ? std::format("{:03}", mnc) : std::format("{:02}", mnc);
-        s.name = operatorName(s.mcc, s.mnc);
+    /*
+     * The network and cell come from the system information: the serving system
+     * gives a client bound to the second subscription the first one's.
+     */
+    g_clear_error(&err);
+    auto info = QMI_SYNC(nas, get_system_info, nas(), nullptr, &err);
+    if (!info) {
+        LOG(ERROR) << "get_system_info: " << err->message;
+        return s;
     }
-    guint32 cid = 0;
+    gboolean roamValid = FALSE, lacValid = FALSE, cidValid = FALSE, idValid = FALSE;
+    gboolean tacValid = FALSE;
+    QmiNasRoamingStatus roaming = QMI_NAS_ROAMING_STATUS_OFF;
     guint16 lac = 0, tac = 0;
-    if (qmi_message_nas_get_serving_system_output_get_cid_3gpp(out.get(), &cid, nullptr))
-        s.cid = cid;
-    if (qmi_message_nas_get_serving_system_output_get_lac_3gpp(out.get(), &lac, nullptr))
-        s.lac = lac;
-    if (qmi_message_nas_get_serving_system_output_get_lte_tac(out.get(), &tac, nullptr))
-        s.tac = tac;
-    if (s.rat == QMI_NAS_RADIO_INTERFACE_LTE) {
-        g_clear_error(&err);
-        auto info = QMI_SYNC(nas, get_system_info, nas(), nullptr, &err);
-        gboolean vops = FALSE;
-        if (info && qmi_message_nas_get_system_info_output_get_ims_voice_support(info.get(), &vops,
-                                                                                 nullptr))
-            s.imsVoice = vops;
+    guint32 cid = 0;
+    const gchar* mcc = nullptr;
+    const gchar* mnc = nullptr;
+    switch (s.rat) {
+        case QMI_NAS_RADIO_INTERFACE_LTE: {
+            if (!qmi_message_nas_get_system_info_output_get_lte_system_info_v2(
+                        info.get(), nullptr, nullptr, nullptr, nullptr, &roamValid, &roaming,
+                        nullptr, nullptr, &lacValid, &lac, &cidValid, &cid, nullptr, nullptr,
+                        nullptr, &idValid, &mcc, &mnc, &tacValid, &tac, nullptr))
+                idValid = roamValid = lacValid = cidValid = tacValid = FALSE;
+            gboolean vops = FALSE;
+            if (qmi_message_nas_get_system_info_output_get_ims_voice_support(info.get(), &vops,
+                                                                             nullptr))
+                s.imsVoice = vops;
+            break;
+        }
+        case QMI_NAS_RADIO_INTERFACE_UMTS:
+            if (!qmi_message_nas_get_system_info_output_get_wcdma_system_info_v2(
+                        info.get(), nullptr, nullptr, nullptr, nullptr, &roamValid, &roaming,
+                        nullptr, nullptr, &lacValid, &lac, &cidValid, &cid, nullptr, nullptr,
+                        nullptr, &idValid, &mcc, &mnc, nullptr, nullptr, nullptr, nullptr, nullptr,
+                        nullptr, nullptr))
+                idValid = roamValid = lacValid = cidValid = FALSE;
+            break;
+        case QMI_NAS_RADIO_INTERFACE_GSM:
+            if (!qmi_message_nas_get_system_info_output_get_gsm_system_info_v2(
+                        info.get(), nullptr, nullptr, nullptr, nullptr, &roamValid, &roaming,
+                        nullptr, nullptr, &lacValid, &lac, &cidValid, &cid, nullptr, nullptr,
+                        nullptr, &idValid, &mcc, &mnc, nullptr, nullptr, nullptr, nullptr, nullptr))
+                idValid = roamValid = lacValid = cidValid = FALSE;
+            break;
+        default:
+            break;
+    }
+    if (roamValid) s.roaming = roaming == QMI_NAS_ROAMING_STATUS_ON;
+    if (lacValid) s.lac = lac;
+    if (cidValid) s.cid = cid;
+    if (tacValid) s.tac = tac;
+    if (idValid && mcc && mnc) {
+        /* three characters each, a two digit MNC is filled up with 0xFF */
+        auto digits = [](const gchar* t) {
+            std::string d;
+            for (int i = 0; i < 3 && t[i] >= '0' && t[i] <= '9'; i++) d += t[i];
+            return d;
+        };
+        s.mcc = digits(mcc);
+        s.mnc = digits(mnc);
+        s.name = operatorName(s.mcc, s.mnc);
     }
     return s;
 }

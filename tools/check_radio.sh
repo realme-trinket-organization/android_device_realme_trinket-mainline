@@ -64,6 +64,12 @@ if [ "$sims" -gt 0 ]; then
     [ "$n" = "$sims" ]; check $? "SIMs ready ($n of $sims)"
     n=$(tr ',' '\n' <<<"$operators" | grep -c .)
     [ "$n" = "$sims" ]; check $? "SIMs registered to a carrier ($n of $sims)"
+    # A modem that answers slot 2 with slot 1's network puts two carriers on one
+    homes=$(on_phone 'getprop gsm.sim.operator.numeric')
+    nets=$(on_phone 'getprop gsm.operator.numeric')
+    if [ "$sims" = 2 ] && [ "${homes%,*}" != "${homes#*,}" ]; then
+        [ "${nets%,*}" != "${nets#*,}" ]; check $? "two carriers on two networks ($nets)"
+    fi
 fi
 
 exit $failed
