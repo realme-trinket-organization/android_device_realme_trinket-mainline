@@ -17,15 +17,6 @@ $(call inherit-product, device/mainline/qcom-common/mainline_qcom-common.mk)
 # AAPT
 PRODUCT_AAPT_PREF_CONFIG := xhdpi
 
-# Audio DSP
-# pd-mapper tells the DSP's services where they run. qcom-common installs it
-# only for the SoC families with a modem brought up.
-PRODUCT_PACKAGES += \
-    pd-mapper \
-    pd-mapper.rc \
-    qrtr-cfg \
-    symlink_firmware_realme_trinket_image
-
 # Bluetooth is not brought up yet. Without this the HAL and the app crash in a loop.
 TARGET_BLUETOOTH_HAL := none
 PRODUCT_COPY_FILES += \
@@ -43,6 +34,11 @@ TARGET_SUPPORTS_SUSPEND ?= false
 
 # Dynamic partitions
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
+
+# Firmware
+# The audio DSP and the modem load theirs from the modem partition
+PRODUCT_PACKAGES += \
+    symlink_firmware_realme_trinket_image
 
 # Graphics
 TARGET_GRAPHICS := mesa
@@ -70,6 +66,11 @@ PRODUCT_PACKAGES += \
 
 # Kernel
 PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
+
+# Modem
+# tools/check_modem.sh lists the modem's services with it
+PRODUCT_PACKAGES_DEBUG += \
+    qrtr-lookup
 
 # Permissions
 PRODUCT_COPY_FILES += \

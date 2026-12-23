@@ -58,17 +58,24 @@ it asks for touches.
 Removing the driver module and loading it again often does not find the
 controller. Restart the phone instead.
 
-## Audio
+## Audio DSP and modem
 
-The audio DSP runs the stock firmware from the modem partition, reached
-through the link `/vendor/firmware/qcom/sm6125/realme/trinket/image`. There is
-no sound card yet.
+Both run the stock firmware from the modem partition, reached through the link
+`/vendor/firmware/qcom/sm6125/realme/trinket/image`. There is no sound card and
+no radio layer yet.
+
+The modem gets its storage from `rmtfs`, which runs read-only: nothing the
+modem writes is kept, and `modemst1`, `modemst2`, `fsg` and `fsc` do not
+change. Keep it that way. They hold the IMEI and the radio calibration.
+
+The modem also asks for `/oppo/oem_partion`, which `rmtfs` rejects.
 
 Sensors are off. They need `hexagonrpcd`, and without it the `libssc` backend
 holds up the boot until the watchdog restarts Android, so
 `vendor.sensors.backends` leaves it out.
 
-`tools/check_audio.sh <serial>` checks the DSP on a running phone.
+`tools/check_audio.sh <serial>` checks the DSP on a running phone, and
+`tools/check_modem.sh <serial> <sha256 list>` the modem and its storage.
 
 ## Stage 1 results
 

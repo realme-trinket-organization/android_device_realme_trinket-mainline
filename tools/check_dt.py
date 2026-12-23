@@ -296,6 +296,34 @@ def check_audio_dsp(check, soc, by_phandle):
     check.equal('audio stream ID', dais.cells('iommus')[1:], [0x41, 0])
 
 
+def check_modem(check, root, soc, by_phandle):
+    mss = soc.children.get('remoteproc@6080000')
+    enabled = mss is not None and mss.strings('status') == ['okay']
+    check.equal('modem enabled', enabled, True)
+    if not enabled:
+        return
+    region = by_phandle[mss.cells('memory-region')[0]]
+    check.equal('modem memory', region.cells('reg'), [0, 0x6b000000, 0, 0x8e00000])
+    check.equal('modem firmware', mss.strings('firmware-name'),
+                ['qcom/sm6125/realme/trinket/image/modem.mdt'])
+
+    # Where the modem's file server hands data to the modem
+    shared = root.children['reserved-memory'].children.get('rmtfs')
+    check.equal('modem shared memory', shared is not None, True)
+    if shared is None:
+        return
+    # 2 MiB, as in the stock system, and a guard page on each side
+    check.equal('modem shared memory size', shared.cells('size'), [0, 0x202000])
+    check.equal('modem shared memory guard pages', 'qcom,use-guard-pages' in shared.props, True)
+    # The modem cannot reach above 4 GiB
+    base_hi, base_lo, size_hi, size_lo = shared.cells('alloc-ranges')
+    check.equal('modem shared memory below 4 GiB',
+                base_hi == 0 and size_hi == 0 and base_lo + size_lo <= RAM_END_3GB, True)
+    # The modem and the location engine, as in the stock system
+    check.equal('modem shared memory owners', shared.cells('qcom,vmid'), [0xf, 0x2b])
+    check.equal('modem shared memory client', shared.cells('qcom,client-id'), [1])
+
+
 def check_overlay(check, dtb, dtbo, root):
     overlay = parse(dtbo)
     check.equal('overlay properties', overlay.props, {
@@ -333,6 +361,7 @@ def main():
     check_screen(check, root)
     check_display(check, root, root.children['soc@0'], by_phandle)
     check_audio_dsp(check, root.children['soc@0'], by_phandle)
+    check_modem(check, root, root.children['soc@0'], by_phandle)
     check_overlay(check, dtb, dtbo, root)
 
     if check.failed:
