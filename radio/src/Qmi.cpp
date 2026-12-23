@@ -759,6 +759,18 @@ void QmiModem::setupSubscriptions() {
         LOG(WARNING) << "nas dual standby indications: " << (err ? err->message : "failed");
 }
 
+/*
+ * Whether a preference is in place after a request: the modem answers one that
+ * already is with NoEffect. Takes the response.
+ */
+static bool applied(QmiMessage* response, const GError* error) {
+    if (response) {
+        qmi_message_unref(response);
+        return true;
+    }
+    return g_error_matches(error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_NO_EFFECT);
+}
+
 bool QmiModem::setActiveSubscriptions(uint64_t mask) {
     std::lock_guard lk(mStandbyLock);
     if (mask == mActiveMask) return true;
@@ -766,11 +778,10 @@ bool QmiModem::setActiveSubscriptions(uint64_t mask) {
     for (int i = 0; i < 8; i++) v[i] = (mask >> (8 * i)) & 0xff;
     g_autoptr(GError) err = nullptr;
     QmiMessage* r = rawCommand(QMI_CLIENT(nas), kNasSetDualStandbyPref, {{0x14, v}}, &err);
-    if (!r) {
+    if (!applied(r, err)) {
         LOG(WARNING) << "active subscriptions " << mask << ": " << (err ? err->message : "failed");
         return false;
     }
-    qmi_message_unref(r);
     LOG(INFO) << "active subscriptions mask " << mask;
     mActiveMask = mask;
     return true;
@@ -780,12 +791,11 @@ bool QmiModem::setDefaultDataSubscription(int sub) {
     g_autoptr(GError) err = nullptr;
     QmiMessage* r = rawCommand(QMI_CLIENT(nas), kNasSetDualStandbyPref,
                                {{0x12, {static_cast<uint8_t>(sub)}}}, &err);
-    if (!r) {
+    if (!applied(r, err)) {
         LOG(WARNING) << "default data subscription " << sub << ": "
                      << (err ? err->message : "failed");
         return false;
     }
-    qmi_message_unref(r);
     LOG(INFO) << "default data subscription " << sub;
     return true;
 }

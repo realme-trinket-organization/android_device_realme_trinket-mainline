@@ -53,6 +53,10 @@ n=$(on_phone 'logcat -b crash -d' |
 n=$(on_phone 'logcat -b all -d' | grep -c "Didn't get result for")
 [ "$n" = 0 ]; check $? "radio library's own queries answered ($n lost)"
 
+# The framework repeats the choice of data SIM, which the modem already has
+n=$(on_phone 'logcat -b radio -d' | grep -c '< SET_PREFERRED_DATA_MODEM error')
+[ "$n" = 0 ]; check $? "data SIM choice accepted ($n refused)"
+
 states=$(on_phone 'getprop gsm.sim.state')
 operators=$(on_phone 'getprop gsm.operator.alpha')
 echo "SIM states: ${states:-none}, carriers: ${operators:-none}"
