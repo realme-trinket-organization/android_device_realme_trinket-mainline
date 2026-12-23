@@ -290,7 +290,9 @@ def check_audio_dsp(check, soc, by_phandle):
                 ['qcom/sm6125/realme/trinket/image/adsp_v2.mdt'])
     apr = adsp.children['glink-edge'].children['apr']
     check.equal('audio services', sorted(n for n in apr.children if n.startswith('service@')),
-                ['service@3', 'service@4', 'service@7', 'service@8'])
+                ['service@3', 'service@4', 'service@7', 'service@8',
+                 # calls: MVM, CVS and CVP
+                 'service@9', 'service@a', 'service@b'])
     # The stream ID the stock system uses for audio
     dais = apr.children['service@7'].children['dais']
     check.equal('audio stream ID', dais.cells('iommus')[1:], [0x41, 0])
@@ -349,6 +351,14 @@ def check_sound(check, root, soc):
     check.equal('speaker amplifier pin', amp.cells('mode-gpios')[1:], [94, 0])
     # Three pulses select the mode the stock system uses
     check.equal('speaker amplifier mode', amp.cells('awinic,mode'), [3])
+    # Calls go from the modem to the codec inside the DSP. The audio HAL takes
+    # the PCM with "voice" in its name, and the DSP has three services for it
+    check.equal('voice link', any(n.strings('link-name') == ['CS-Voice']
+                                  for n in card.children.values()), True)
+    services = {c for n in soc.walk() if 'compatible' in n.props
+                for c in n.strings('compatible')}
+    for name in ('qcom,q6mvm', 'qcom,q6cvs', 'qcom,q6cvp', 'qcom,q6voice-dais'):
+        check.equal(f'{name} present', name in services, True)
 
 
 def check_overlay(check, dtb, dtbo, root):

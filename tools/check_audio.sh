@@ -34,9 +34,10 @@ state=$(on_phone "cat $dsp/state")
 [ "$state" = running ]; check $? "audio DSP running (got: $state)"
 [ "$(on_phone 'getprop init.svc.vendor.pd-mapper')" = running ]; check $? "pd-mapper running"
 
-# The services of the DSP: core, front end, stream and device manager
+# The services of the DSP: core, front end, stream and device manager for audio,
+# and MVM, CVS and CVP for voice calls
 services=$(on_phone 'ls -d /sys/bus/aprbus/devices/*/driver 2>/dev/null | wc -l')
-[ "$services" = 4 ]; check $? "audio services with a driver ($services of 4)"
+[ "$services" = 7 ]; check $? "audio services with a driver ($services of 7)"
 
 # Android does not mount debugfs on its own
 on_phone 'mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug'
@@ -51,6 +52,20 @@ n=$(on_phone 'grep -ciE "sound|codec|amplifier" /sys/kernel/debug/devices_deferr
 n=$(on_phone 'dumpsys android.hardware.audio.core.IModule/default' |
     grep -cE '"(Speaker|Earpiece|Built-In Mic)".*ucm=')
 [ "$n" = 3 ]; check $? "audio HAL drives speaker, earpiece and mic ($n of 3)"
+
+# Calls need a PCM with "voice" in its name in both directions. The HAL then
+# offers the telephony device ports, and the profile connects the DSP's voice
+# path to the codec
+on_phone 'cat /proc/asound/pcm' | grep -i 'voice' | grep 'playback' | grep -q 'capture'
+check $? "voice call PCM"
+n=$(on_phone 'dumpsys media.audio_policy' | grep -cE 'Telephony (Rx|Tx)')
+[ "$n" -ge 2 ]; check $? "audio policy has the telephony ports ($n)"
+routes=0
+for widget in 'RX_CODEC_DMA_RX_0 Voice Mixer' 'CS-Voice Capture Mixer'; do
+    on_phone "cat /sys/kernel/debug/asoc/realme-trinket/*/dapm/'$widget'" 2>/dev/null |
+        grep -q '^ in ' && routes=$((routes + 1))
+done
+[ "$routes" = 2 ]; check $? "voice routes set by the profile ($routes of 2)"
 
 # The speaker amplifier must be off while nothing plays
 state=$(on_phone 'cat "/sys/kernel/debug/asoc/realme-trinket/audio-amplifier/dapm/SpkrAmp DRV"' 2>/dev/null |
