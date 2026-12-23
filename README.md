@@ -58,6 +58,18 @@ it asks for touches.
 Removing the driver module and loading it again often does not find the
 controller. Restart the phone instead.
 
+## Audio
+
+The audio DSP runs the stock firmware from the modem partition, reached
+through the link `/vendor/firmware/qcom/sm6125/realme/trinket/image`. There is
+no sound card yet.
+
+Sensors are off. They need `hexagonrpcd`, and without it the `libssc` backend
+holds up the boot until the watchdog restarts Android, so
+`vendor.sensors.backends` leaves it out.
+
+`tools/check_audio.sh <serial>` checks the DSP on a running phone.
+
 ## Stage 1 results
 
 Android on a RMX2030, 2026-12-22:

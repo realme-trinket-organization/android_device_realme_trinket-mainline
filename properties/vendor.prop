@@ -3,5 +3,11 @@
 # drm_hwcomposer stops looking at the first number that is missing.
 vendor.hwc.drm.device=/dev/dri/card1
 
+# Sensors
+# They run on the audio DSP and need hexagonrpcd, which comes with the sensor
+# bringup. Without it libssc retries for 100 s for each sensor type before the
+# HAL registers, and Android's watchdog restarts the boot again and again.
+vendor.sensors.backends=iio
+
 # Swap
 persist.sys.zram_enabled=1
