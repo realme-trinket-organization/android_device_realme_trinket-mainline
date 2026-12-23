@@ -113,3 +113,6 @@ Known issues:
   `dmesg` record is not.
 - Kernel warnings at start: two about debugfs in the interconnect code.
 - No charging control yet. Keep tests short and attended.
+- When the kernel takes the screen over from the bootloader, the picture
+  flickers until the screen is switched off and on. Recovery does that as it
+  starts. The screen of the offline charger may flicker too, not tested.

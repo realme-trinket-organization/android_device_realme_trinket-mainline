@@ -103,3 +103,5 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/properties/vendor.prop
 TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/configs/fstab.realme_trinket
 # simpledrm only takes the format of the bootloader's framebuffer
 TARGET_RECOVERY_PIXEL_FORMAT := BGRX_8888
+# The screen flickers until it is switched off and on once after the bootloader
+TARGET_RECOVERY_UI_BLANK_UNBLANK_ON_INIT := true
