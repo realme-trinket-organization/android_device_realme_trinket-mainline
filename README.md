@@ -61,8 +61,12 @@ controller. Restart the phone instead.
 ## Audio DSP and modem
 
 Both run the stock firmware from the modem partition, reached through the link
-`/vendor/firmware/qcom/sm6125/realme/trinket/image`. There is no sound card and
-no radio layer yet.
+`/vendor/firmware/qcom/sm6125/realme/trinket/image`. There is no sound card yet.
+
+The radio layer in `radio/` is cherry-picked from the OnePlus 2 port,
+`msm8994-mainline/android_device_oneplus_oneplus2_mainline`. It talks QMI to the
+modem over QRTR. Its data path was written for another network accelerator and
+does not work here yet.
 
 The modem gets its storage from `rmtfs`, which runs read-only: nothing the
 modem writes is kept, and `modemst1`, `modemst2`, `fsg` and `fsc` do not

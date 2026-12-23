@@ -13,5 +13,7 @@ vendor.sensors.backends=iio
 persist.sys.zram_enabled=1
 
 # Telephony
-# Dual SIM dual standby: the modem runs both subscriptions
+# Dual SIM dual standby: the modem runs both subscriptions. Network mode 9
+# is LTE, WCDMA and GSM.
 persist.radio.multisim.config=dsds
+ro.telephony.default_network=9,9
