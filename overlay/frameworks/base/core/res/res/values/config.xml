@@ -6,4 +6,8 @@
 <resources>
     <!-- The phone has no keys to go back or home with. -->
     <bool name="config_showNavigationBar">true</bool>
+
+    <!-- A SIM card put in while the phone runs is noticed, so there is no
+         need to ask for a restart. -->
+    <bool name="config_hotswapCapable">true</bool>
 </resources>
