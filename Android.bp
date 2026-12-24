@@ -35,6 +35,25 @@ install_symlink {
     symlink_target: "/vendor/firmware_mnt/image/bdwlan.bin",
 }
 
+// Reads the Wi-Fi address from the modem
+sh_binary {
+    name: "set_wlan_address",
+    filename: "set_wlan_address.sh",
+    src: "configs/set_wlan_address.sh",
+    vendor: true,
+}
+
+// Sets that address once wlan0 exists
+cc_binary {
+    name: "wlanaddr",
+    srcs: ["wifi/wlanaddr.c"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    vendor: true,
+}
+
 // Reads the Bluetooth address from the modem
 sh_binary {
     name: "set_bt_address",

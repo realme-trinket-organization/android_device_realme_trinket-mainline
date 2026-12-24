@@ -1,0 +1,15 @@
+type set_wlan_address, domain;
+type set_wlan_address_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(set_wlan_address)
+
+# set_wlan_address.sh asks the modem for the phone's Wi-Fi address with qmicli
+allow set_wlan_address vendor_file:file rx_file_perms;
+allow set_wlan_address vendor_shell_exec:file rx_file_perms;
+allow set_wlan_address vendor_toolbox_exec:file rx_file_perms;
+allow set_wlan_address self:qipcrtr_socket create_socket_perms_no_ioctl;
+
+# wlanaddr waits for wlan0 and sets its address
+allow set_wlan_address self:netlink_route_socket { create_socket_perms_no_ioctl nlmsg_read };
+allow set_wlan_address self:udp_socket create_socket_perms;
+allowxperm set_wlan_address self:udp_socket ioctl { SIOCGIFINDEX SIOCSIFHWADDR };
+allow set_wlan_address self:capability net_admin;
