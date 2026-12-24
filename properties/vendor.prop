@@ -1,3 +1,8 @@
+# Audio
+# The HAL's default of 20 ms makes a 40 ms speaker buffer, which runs dry
+# while the phone is busy, as when a call rings, and the sound stutters
+vendor.audio.mainline.latency_ms=40
+
 # Graphics
 # The bootloader's framebuffer is card0 until the display driver takes over, and
 # drm_hwcomposer stops looking at the first number that is missing.
