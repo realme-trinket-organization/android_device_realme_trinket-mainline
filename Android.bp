@@ -18,3 +18,19 @@ install_symlink {
     installed_location: "firmware/qcom/sm6125/realme/trinket/image",
     symlink_target: "/vendor/firmware_mnt/image",
 }
+
+// Firmware on the bluetooth partition, under the names the kernel asks for
+install_symlink {
+    name: "symlink_firmware_qca",
+    vendor: true,
+    installed_location: "firmware/qca",
+    symlink_target: "/vendor/bt_firmware/image",
+}
+
+// Reads the Bluetooth address from the modem
+sh_binary {
+    name: "set_bt_address",
+    filename: "set_bt_address.sh",
+    src: "configs/set_bt_address.sh",
+    vendor: true,
+}

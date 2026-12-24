@@ -14,6 +14,7 @@
 
 # Firmware
 /dev/block/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_mnt_file:s0 defaults
+/dev/block/by-name/bluetooth /vendor/bt_firmware vfat ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_mnt_file:s0 defaults
 
 # Logical partitions
 product /product ext4 noatime,ro logical,first_stage_mount

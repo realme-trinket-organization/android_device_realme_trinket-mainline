@@ -1,0 +1,3 @@
+# The WCN3990's firmware is on the bluetooth partition, so init loads the
+# driver after mounting it, and ueventd has to leave it alone until then.
+blocklist hci_uart

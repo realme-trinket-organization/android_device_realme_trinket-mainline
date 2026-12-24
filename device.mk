@@ -17,10 +17,18 @@ $(call inherit-product, device/mainline/qcom-common/mainline_qcom-common.mk)
 # AAPT
 PRODUCT_AAPT_PREF_CONFIG := xhdpi
 
-# Bluetooth is not brought up yet. Without this the HAL and the app crash in a loop.
-TARGET_BLUETOOTH_HAL := none
+# Bluetooth: the WCN3990, with its firmware on the bluetooth partition and the
+# address the modem keeps
+TARGET_BLUETOOTH_HAL := default-aidl
+PRODUCT_PACKAGES += \
+    bdaddr \
+    set_bt_address \
+    symlink_firmware_qca \
+    vendor_bt_firmware_mountpoint
+
+# The driver waits for that partition: see init.realme_trinket.rc
 PRODUCT_COPY_FILES += \
-    $(DEVICE_PATH)/configs/bluetooth_unavailable.xml:$(TARGET_COPY_OUT_ODM)/etc/permissions/bluetooth_unavailable.xml
+    $(DEVICE_PATH)/configs/modules.blocklist:$(TARGET_COPY_OUT_VENDOR_DLKM)/lib/modules/modules.blocklist
 
 # Boot animation
 TARGET_SCREEN_WIDTH := 720

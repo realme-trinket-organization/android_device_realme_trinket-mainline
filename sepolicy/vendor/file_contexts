@@ -3,3 +3,4 @@
 /metadata/vendor_rmtfs(/.*)?                                 u:object_r:vendor_rmtfs_metadata_file:s0
 /vendor/bin/tinymix                                         u:object_r:vendor_voice_switch_exec:s0
 /vendor/bin/hw/android\.hardware\.radio-service\.qmi        u:object_r:hal_radio_default_exec:s0
+/vendor/bin/set_bt_address\.sh                                u:object_r:set_bdaddr_exec:s0

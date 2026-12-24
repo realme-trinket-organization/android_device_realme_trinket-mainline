@@ -23,6 +23,21 @@ on property:vendor.qmiril.call_vsid=11DC5000
 on property:vendor.qmiril.call_vsid=10DC1000
     exec_background - system audio -- /vendor/bin/tinymix "Voice Subscription" Secondary
 
+# Bluetooth
+# The controller has no address of its own. The modem keeps the phone's, and the
+# radio HAL says when the modem answers. This definition takes the place of the
+# one in bdaddr.rc, which would not wait for the modem.
+service set_bdaddr /vendor/bin/set_bt_address.sh
+    class late_start
+    disabled
+    oneshot
+    user root
+    group system
+    capabilities NET_ADMIN
+
+on property:vendor.qmiril.modem_up=1
+    start set_bdaddr
+
 # Remote processors
 on boot
     # The firmware partition is mounted by now. qcom-common then starts the
@@ -33,6 +48,11 @@ on boot
 on fs
     # Mount everything that does not require fsck
     mount_all --early
+
+    # Bluetooth, now that its firmware is mounted. A driver that starts without
+    # it leaves the chip on its default address, so modules.blocklist keeps
+    # ueventd from loading it earlier.
+    exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor/lib/modules hci_uart
 
 on late-fs
     # Mount RW partitions which need run fsck

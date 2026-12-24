@@ -1,0 +1,4 @@
+# set_bt_address.sh asks the modem for the phone's Bluetooth address with qmicli
+allow set_bdaddr vendor_file:file rx_file_perms;
+allow set_bdaddr vendor_shell_exec:file rx_file_perms;
+allow set_bdaddr self:qipcrtr_socket create_socket_perms_no_ioctl;
