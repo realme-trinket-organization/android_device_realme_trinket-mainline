@@ -60,10 +60,26 @@ controller. Restart the phone instead.
 
 ## Memory speed
 
-SM6125 has no interconnect driver, so no driver asks for RAM bandwidth as the
-load changes. The kernel holds the RAM clock at its maximum while the processor
-is awake. `tools/check_memory.sh <serial>` checks that it stays fast while the
-modem changes networks. The other buses are not asked for.
+RAM and the buses run as fast as the kernel is asked to
+(`INTERCONNECT_QCOM_SM6125`). These ask:
+
+- the display, the GPU, eMMC, the SD card, USB, IPA, SCM and SPI, for their
+  own traffic
+- each CPU cluster, for a lowest RAM frequency that follows its own frequency
+- a monitor of the traffic between the CPUs and RAM (`QCOM_ICC_BWMON`)
+
+The CPU floors, the monitor's steps and the GPU's figures are those of
+msm-4.14 with LPDDR4X. The others follow the mainline drivers and the SM6115
+device tree. A part that is brought up without asking gets only what the
+others and the modem ask for.
+
+- `tools/check_bus.sh <serial>` checks that the drivers run, that each of
+  these asks, and that the monitor follows the traffic.
+- `tools/check_memory.sh <serial>` checks that RAM stays fast while the modem
+  changes networks, and that the kernel asks for less at idle.
+
+Camera, video decoding and UFS are not brought up and ask for nothing. The
+latency monitor of msm-4.14 is not ported.
 
 ## Audio DSP and modem
 
