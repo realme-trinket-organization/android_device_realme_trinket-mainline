@@ -8,6 +8,9 @@ vendor.hwc.drm.device=/dev/dri/card1
 # bringup. Without it libssc retries for 100 s for each sensor type before the
 # HAL registers, and Android's watchdog restarts the boot again and again.
 vendor.sensors.backends=iio
+# The kernel offers no IIO sensor, so waiting for one only runs into the
+# timeout, and Android's system services wait for the HAL to register
+vendor.sensors.wait_for_sensors=0
 
 # Swap
 persist.sys.zram_enabled=1
