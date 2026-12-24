@@ -27,6 +27,14 @@ install_symlink {
     symlink_target: "/vendor/bt_firmware/image",
 }
 
+// The Wi-Fi board data on the modem partition, under the name ath10k asks for
+install_symlink {
+    name: "symlink_firmware_ath10k_board",
+    vendor: true,
+    installed_location: "firmware/ath10k/WCN3990/hw1.0/board.bin",
+    symlink_target: "/vendor/firmware_mnt/image/bdwlan.bin",
+}
+
 // Reads the Bluetooth address from the modem
 sh_binary {
     name: "set_bt_address",

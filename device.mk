@@ -139,3 +139,9 @@ PRODUCT_PACKAGES += \
 
 # VINTF
 TARGET_FOLLOWS_LATEST_VINTF_TARGET_LEVEL := true
+
+# Wi-Fi: the WCN3990. The modem runs its firmware; the board data is the
+# phone's own, on the modem partition.
+PRODUCT_PACKAGES += \
+    firmware_ath10k_WCN3990_hw1.0_firmware-5.bin \
+    symlink_firmware_ath10k_board
