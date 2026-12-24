@@ -78,6 +78,7 @@ class RadioData : public ::android::hardware::radio::minimal::RadioData {
     void onQosIndication(QmiMessage* message);
     void publishQos(int slot);
     int imsProfileIndex(const ::aidl::android::hardware::radio::data::DataProfileInfo& profile);
+    std::string fullApnName(const std::string& apn);
     std::vector<std::string> pcscfAddresses(QmiClientWds* wds);
     bool startNetwork(int slot, const ::aidl::android::hardware::radio::data::DataProfileInfo& profile,
                       QmiWdsIpFamily family, int profileIndex, guint32* handle);

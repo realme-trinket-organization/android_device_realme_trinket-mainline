@@ -123,10 +123,12 @@ firmware, was not tried: there was no SIM.
   and Halo customers, not by.U, asks for VoLTE to be activated on the number,
   and lists no realme 5, 5i or 5s.
 
-The modem allows one `ims` connection for both SIMs: while one SIM has it, the
-other's fails with "call already present" (cause not found). A SIM without VoLTE
-can take it when its request goes out before the network's answer about voice is
-known, seen once after airplane mode, and would then block the other SIM.
+The modem allows one connection of an APN name across both SIMs, ignoring
+case: a second one fails with "call already present". Both carriers name theirs
+`ims`. The radio HAL then asks again with the full name, which adds the SIM's
+home network (`ims.mnc010.mcc510.gprs`), and by.U's and Indosat's networks
+accept that. `tools/check_dual_ims.sh <serial> [1|2]` checks that both SIMs get
+their connection, the named one first.
 
 For a test, this lifts the block on the first SIM until the next reboot:
 

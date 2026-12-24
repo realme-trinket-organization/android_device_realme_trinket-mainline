@@ -37,6 +37,8 @@
 #include <aidl/android/hardware/radio/RadioConst.h>
 #include <aidl/android/hardware/radio/data/ApnTypes.h>
 #include <android-base/properties.h>
+#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 #include <libminradio/debug.h>
 #include <libminradio/response.h>
@@ -49,8 +51,10 @@ using ::aidl::android::hardware::radio::AccessNetwork;
 using ::aidl::android::hardware::radio::RadioConst;
 using ::aidl::android::hardware::radio::RadioError;
 using ::aidl::android::hardware::radio::RadioIndicationType;
+using ::android::base::EndsWithIgnoreCase;
 using ::android::base::GetIntProperty;
 using ::android::base::GetProperty;
+using ::android::base::StringPrintf;
 using ::android::hardware::radio::minimal::errorResponse;
 using ::android::hardware::radio::minimal::noError;
 using ::ndk::ScopedAStatus;
@@ -772,6 +776,24 @@ int RadioData::imsProfileIndex(const aidl::DataProfileInfo& profile) {
 }
 
 /*
+ * The APN name with the operator identifier of this SIM's home network
+ * (3GPP TS 23.003, 9.1), empty if there is none to add.
+ */
+std::string RadioData::fullApnName(const std::string& apn) {
+    QmiClientNas* nas = QmiModem::get().sub(sub()).nas;
+    if (!nas || apn.empty() || EndsWithIgnoreCase(apn, ".gprs")) return "";
+    g_autoptr(GError) err = nullptr;
+    auto out = QMI_SYNC(nas, get_home_network, nas, nullptr, &err);
+    guint16 mcc = 0, mnc = 0;
+    if (!out || !qmi_message_nas_get_home_network_output_get_home_network(out.get(), &mcc, &mnc,
+                                                                          nullptr, &err)) {
+        LOG(WARNING) << "nas get_home_network: " << err->message;
+        return "";
+    }
+    return StringPrintf("%s.mnc%03u.mcc%03u.gprs", apn.c_str(), mnc, mcc);
+}
+
+/*
  * P-CSCF addresses of a call: GET RUNTIME SETTINGS asked for the P-CSCF
  * server lists directly, since libqmi only decodes the IPv4 one. TLV 0x23
  * holds IPv4 addresses, 0x2E IPv6 ones (count byte, then the addresses).
@@ -899,7 +921,9 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
     QmiClientWds* wds = mSlots[slot].wds;
 
     const bool ims = profile.supportedApnTypesBitmap & static_cast<int32_t>(aidl::ApnTypes::IMS);
-    const int profileIndex = ims ? imsProfileIndex(profile) : -1;
+    /* What is asked for: the profile, with the full APN name if need be */
+    aidl::DataProfileInfo request = profile;
+    int profileIndex = ims ? imsProfileIndex(request) : -1;
 
     g_autoptr(GError) err = nullptr;
     /*
@@ -912,7 +936,7 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
     const bool canFallBack = profile.protocol == aidl::PdpProtocolType::IPV4V6;
     guint32 handle = 0;
     for (;;) {
-        if (startNetwork(slot, profile, family, profileIndex, &handle)) break;
+        if (startNetwork(slot, request, family, profileIndex, &handle)) break;
         /* 208: the modem's "IPv4 call disallowed"; 51: ESM cause "PDN type IPv6 only allowed" */
         if (canFallBack && family == QMI_WDS_IP_FAMILY_IPV4 &&
             (mLastEndVerbose == 208 || mLastEndVerbose == 51)) {
@@ -920,10 +944,25 @@ void RadioData::doSetup(int32_t serial, aidl::DataProfileInfo profile) {
             family = QMI_WDS_IP_FAMILY_IPV6;
             continue;
         }
+        /*
+         * 236, "call already present": the modem takes one call of an APN
+         * name, ignoring case, across both SIMs, and both carriers may well
+         * use "ims". The full name is the same APN to the network and
+         * another one to the modem.
+         */
+        if (mLastEndVerbose == 236 && request.apn == profile.apn) {
+            const std::string full = fullApnName(profile.apn);
+            if (!full.empty()) {
+                LOG(INFO) << "setupDataCall " << profile.apn << ": name in use, trying " << full;
+                request.apn = full;
+                if (ims) profileIndex = imsProfileIndex(request);
+                continue;
+            }
+        }
         return fail(aidl::DataCallFailCause::ERROR_UNSPECIFIED, "start_network");
     }
     const bool v6 = family == QMI_WDS_IP_FAMILY_IPV6;
-    LOG(INFO) << "start_network " << profile.apn << (v6 ? " (IPv6)" : " (IPv4)") << " slot "
+    LOG(INFO) << "start_network " << request.apn << (v6 ? " (IPv6)" : " (IPv4)") << " slot "
               << slot << ": handle " << handle;
 
     g_clear_error(&err);
