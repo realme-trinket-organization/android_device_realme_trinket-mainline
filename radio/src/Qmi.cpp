@@ -606,6 +606,8 @@ clients:
     LOG(INFO) << "QMI clients: dms nas uim" << (wms ? " wms" : "")
               << (voice ? " voice" : "") << (wds ? " wds" : "") << (wda ? " wda" : "");
     setupSubscriptions();
+    /* init reads the Bluetooth address from the modem once it answers */
+    android::base::SetProperty("vendor.qmiril.modem_up", "1");
     return true;
 }
 
