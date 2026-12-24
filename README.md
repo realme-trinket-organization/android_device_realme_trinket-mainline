@@ -97,6 +97,20 @@ holds up the boot until the watchdog restarts Android, so
 `tools/check_modem.sh <serial> <sha256 list>` the modem and its storage.
 `tools/check_radio.sh <serial> [SIMs]` checks the radio layer.
 
+### VoLTE does not work yet
+
+Android has its IMS stack and carrier settings, checked with
+`tools/check_ims.sh <serial> [slots] [calls]`, but no SIM registers. The modem
+runs the carrier profile saved in its own storage, here the generic one
+(`common/row` under `modem_pr/mcfg`), which has the modem's IMS off. The network
+then offers no voice over LTE.
+
+`qmicli --pdc-activate-config` switches to a profile with IMS on, but the modem
+reads it only when it restarts, and `rmtfs` keeps nothing across a reboot.
+Restarting the modem alone does not work: after a crash injected through
+`debugfs` it came up, reported a stalled initialization 40 seconds later, and
+the phone rebooted.
+
 ## Stage 1 results
 
 Android on a RMX2030, 2026-12-22:
