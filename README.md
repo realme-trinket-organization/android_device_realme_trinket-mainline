@@ -3,8 +3,8 @@
 One tree for realme 5 (RMX1911), 5s (RMX1925), 5i (RMX2030) and 5 NFC
 (RMX1927), all Snapdragon 665 (SM6125). Kernel: Android common kernel 6.18.
 
-Work in progress. Android boots, and the screen and touch work. There is no
-sound, modem, Wi-Fi or Bluetooth yet, and `/data` is not encrypted: do not
+Work in progress. Android boots, and the screen, touch, sound, modem and
+Bluetooth work. There is no Wi-Fi yet, and `/data` is not encrypted: do not
 use it with real accounts.
 
 ## Rescue
@@ -206,6 +206,23 @@ enough to see it. The cause is not known; it was there before the VoLTE work.
 `tools/check_data.sh` needs a default data SIM, set before the boot, and fails
 if it runs before the rules are in.
 
+## Bluetooth
+
+The WCN3990 is on UART9 and uses the kernel's `hci_qca` driver with the AOSP
+HAL. Its firmware is read from the phone's `bluetooth` partition, mounted
+read-only at `/vendor/bt_firmware`. The driver only looks for a missing
+address once it has that firmware, so `modules.blocklist` stops `ueventd` from
+loading it and init loads it after the mount.
+
+The controller has no address of its own. The modem keeps the phone's factory
+address, and `set_bt_address.sh` hands it to `bdaddr` once the radio HAL says
+the modem answers. When the modem has none, the address is made from the serial
+number. `tools/check_bt_address.sh` checks that script without a phone, and
+`tools/check_bluetooth.sh <serial>` checks Bluetooth on a running one.
+
+Calls through a Bluetooth headset are not done: the call audio stays in the
+audio DSP.
+
 ## Stage 1 results
 
 Android on a RMX2030, 2026-12-22:
@@ -271,7 +288,6 @@ the screen, Android has no display then. Report the name from that line.
 
 Known issues:
 
-- Bluetooth is turned off: there is no HAL for it yet.
 - Apps draw with OpenGL ES. Adreno 610 only has Vulkan 1.0 in Mesa, and Android
   needs 1.1 for that.
 - The crash log has bit errors. The console part is readable, the compressed
