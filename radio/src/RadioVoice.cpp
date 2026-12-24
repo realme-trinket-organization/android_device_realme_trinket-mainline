@@ -25,11 +25,15 @@ using ::android::hardware::radio::minimal::notSupported;
 using Status = ::ndk::ScopedAStatus;
 constexpr auto ok = &Status::ok;
 
+/*
+ * SETUP is an incoming call the modem is still setting up. Android has no such
+ * state, and a call it first sees as dialing never starts to ring, so it is not
+ * reported: INCOMING follows.
+ */
 static int32_t mapState(QmiVoiceCallState s) {
     switch (s) {
         case QMI_VOICE_CALL_STATE_ORIGINATION:
         case QMI_VOICE_CALL_STATE_CC_IN_PROGRESS:
-        case QMI_VOICE_CALL_STATE_SETUP:
             return aidlVoice::Call::STATE_DIALING;
         case QMI_VOICE_CALL_STATE_ALERTING:
             return aidlVoice::Call::STATE_ALERTING;
