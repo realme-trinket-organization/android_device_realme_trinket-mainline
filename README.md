@@ -58,6 +58,13 @@ it asks for touches.
 Removing the driver module and loading it again often does not find the
 controller. Restart the phone instead.
 
+## Memory speed
+
+SM6125 has no interconnect driver, so no driver asks for RAM bandwidth as the
+load changes. The kernel holds the RAM clock at its maximum while the processor
+is awake. `tools/check_memory.sh <serial>` checks that it stays fast while the
+modem changes networks. The other buses are not asked for.
+
 ## Audio DSP and modem
 
 Both run the stock firmware from the modem partition, reached through the link
