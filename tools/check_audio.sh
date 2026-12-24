@@ -67,6 +67,29 @@ for widget in 'RX_CODEC_DMA_RX_0 Voice Mixer' 'CS-Voice Capture Mixer'; do
 done
 [ "$routes" = 2 ]; check $? "voice routes set by the profile ($routes of 2)"
 
+# The DSP sets its voice processor up with the ports it finds running: the
+# earpiece's and the mic's have to be started by then, or the other side of a
+# call hears nothing. Call mode without a call sets it up the same way
+read -r calls early < <(on_phone 'T=/sys/kernel/tracing
+    echo "p:check/port q6afe_port_start" >>$T/kprobe_events
+    echo "p:check/stop q6afe_port_stop" >>$T/kprobe_events
+    echo "p:check/cvp q6cvp_session_create" >>$T/kprobe_events
+    mkdir $T/instances/check
+    echo 1 >$T/instances/check/events/check/enable
+    service call media.audio_policy 5 i32 2 i32 0 >/dev/null
+    service call media.audio_policy 5 i32 0 i32 0 >/dev/null
+    awk "/ port: / { ports++ }
+         / stop: / { ports-- }
+         / cvp: / { calls++; if (ports < 2) early++ }
+         END { print calls + 0, early + 0 }" $T/instances/check/trace
+    echo 0 >$T/instances/check/events/check/enable
+    rmdir $T/instances/check
+    echo "-:check/port" >>$T/kprobe_events
+    echo "-:check/stop" >>$T/kprobe_events
+    echo "-:check/cvp" >>$T/kprobe_events')
+[ "${calls:-0}" -ge 1 ] && [ "$early" = 0 ]
+check $? "a call starts after both its ports ($early of $calls too early)"
+
 # The speaker amplifier must be off while nothing plays
 state=$(on_phone 'cat "/sys/kernel/debug/asoc/realme-trinket/audio-amplifier/dapm/SpkrAmp DRV"' 2>/dev/null |
     head -n 1)
