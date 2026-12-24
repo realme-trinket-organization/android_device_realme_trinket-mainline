@@ -67,13 +67,17 @@ for widget in 'RX_CODEC_DMA_RX_0 Voice Mixer' 'CS-Voice Capture Mixer'; do
 done
 [ "$routes" = 2 ]; check $? "voice routes set by the profile ($routes of 2)"
 
-# The DSP sets its voice processor up with the ports it finds running: the
-# earpiece's and the mic's have to be started by then, or the other side of a
-# call hears nothing. Call mode without a call sets it up the same way
-read -r calls early < <(on_phone 'T=/sys/kernel/tracing
+# Call mode without a call sets the DSP's voice processor up the way a call
+# does, so trace that. It takes the ports it finds running, and as the vendor's
+# driver does, it is told their channels and then commits to them (command
+# 0x13198)
+refused() { on_phone 'dmesg | grep -cE "q6(voice|cvp|cvs|mvm).*command 0x[0-9a-f]+ failed"'; }
+before=$(refused)
+read -r calls early committed < <(on_phone 'T=/sys/kernel/tracing
     echo "p:check/port q6afe_port_start" >>$T/kprobe_events
     echo "p:check/stop q6afe_port_stop" >>$T/kprobe_events
     echo "p:check/cvp q6cvp_session_create" >>$T/kprobe_events
+    echo "p:check/cmd apr_send_pkt op=pkt->hdr.opcode:x32" >>$T/kprobe_events
     mkdir $T/instances/check
     echo 1 >$T/instances/check/events/check/enable
     service call media.audio_policy 5 i32 2 i32 0 >/dev/null
@@ -81,14 +85,17 @@ read -r calls early < <(on_phone 'T=/sys/kernel/tracing
     awk "/ port: / { ports++ }
          / stop: / { ports-- }
          / cvp: / { calls++; if (ports < 2) early++ }
-         END { print calls + 0, early + 0 }" $T/instances/check/trace
+         / cmd: .*op=0x13198/ { committed++ }
+         END { print calls + 0, early + 0, committed + 0 }" $T/instances/check/trace
     echo 0 >$T/instances/check/events/check/enable
     rmdir $T/instances/check
-    echo "-:check/port" >>$T/kprobe_events
-    echo "-:check/stop" >>$T/kprobe_events
-    echo "-:check/cvp" >>$T/kprobe_events')
+    for e in port stop cvp cmd; do echo "-:check/$e" >>$T/kprobe_events; done')
 [ "${calls:-0}" -ge 1 ] && [ "$early" = 0 ]
 check $? "a call starts after both its ports ($early of $calls too early)"
+[ "${calls:-0}" -ge 1 ] && [ "$committed" = "$calls" ]
+check $? "the voice processor is told its ports ($committed of $calls calls)"
+n=$(($(refused) - before))
+[ "$n" = 0 ]; check $? "the DSP takes every voice command ($n refused)"
 
 # The speaker amplifier must be off while nothing plays
 state=$(on_phone 'cat "/sys/kernel/debug/asoc/realme-trinket/audio-amplifier/dapm/SpkrAmp DRV"' 2>/dev/null |
