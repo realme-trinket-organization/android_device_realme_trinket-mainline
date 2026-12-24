@@ -129,38 +129,52 @@ void RadioVoice::setupIndications() {
     setupUssdIndications();
 }
 
+namespace {
+std::mutex sCallLock;
+bool sRinging[QmiModem::kSubs] = {};
+bool sAudio[QmiModem::kSubs] = {};
+bool sAudioOn = false;
+}  // namespace
+
 /*
- * The call audio (the CS-Voice stream on the ADSP and its codec routes) is set
- * up by the vendor.call_audio service while this property is 1. Either slot's
- * call needs it; only one subscription has calls at a time (DSDS).
- *
- * vendor.qmiril.call_vsid names the voice system id of the subscription with
- * the call (10C01000 primary, 10DC1000 secondary), which is the ADSP voice
- * session the audio has to attach to. It is set before call_audio turns on.
+ * vendor.qmiril.call_vsid names the voice system id of the subscription with the
+ * call (11C05000 primary, 11DC5000 secondary), which is the ADSP voice session
+ * the call's audio has to attach to; init sets the sound card's switch to it.
+ * The session is read when the audio starts, so it is named ahead of that: when
+ * a call is dialed or starts to ring. A call on the other slot that has the audio
+ * keeps its session. The caller holds sCallLock.
+ */
+void RadioVoice::nameVoiceSession() {
+    for (int i = 0; i < QmiModem::kSubs; i++)
+        if (i != sub() && sAudio[i]) return;
+    char vsid[16];
+    snprintf(vsid, sizeof(vsid), "%08X", QmiModem::get().sub(sub()).vsid);
+    android::base::SetProperty("vendor.qmiril.call_vsid", vsid);
+    LOG(INFO) << "call on slot " << sub() + 1 << ", voice system id " << vsid;
+}
+
+/*
+ * vendor.qmiril.call_audio is 1 while a call of either slot wants audio; only one
+ * subscription has calls at a time (DSDS). The audio HAL starts the call audio
+ * by itself when Android goes into call mode.
  */
 void RadioVoice::updateCallAudio(const std::vector<aidlVoice::Call>& calls) {
-    static std::mutex lock;
-    static bool active[QmiModem::kSubs] = {};
-    static bool audioOn = false;
-    bool on = false;
+    bool on = false, ringing = false;
     for (auto& c : calls) {
         if (c.state == aidlVoice::Call::STATE_DIALING || c.state == aidlVoice::Call::STATE_ALERTING ||
             c.state == aidlVoice::Call::STATE_ACTIVE || c.state == aidlVoice::Call::STATE_HOLDING)
             on = true;
+        if (c.state == aidlVoice::Call::STATE_INCOMING) ringing = true;
     }
-    std::lock_guard lk(lock);
-    if (on == active[sub()]) return;
-    active[sub()] = on;
-    if (on) {
-        char vsid[16];
-        snprintf(vsid, sizeof(vsid), "%08X", QmiModem::get().sub(sub()).vsid);
-        android::base::SetProperty("vendor.qmiril.call_vsid", vsid);
-        LOG(INFO) << "call on slot " << sub() + 1 << ", voice system id " << vsid;
-    }
+    std::lock_guard lk(sCallLock);
+    if ((ringing && !sRinging[sub()]) || (on && !sAudio[sub()])) nameVoiceSession();
+    sRinging[sub()] = ringing;
+    if (on == sAudio[sub()]) return;
+    sAudio[sub()] = on;
     bool any = false;
-    for (bool a : active) any |= a;
-    if (any == audioOn) return;
-    audioOn = any;
+    for (bool a : sAudio) any |= a;
+    if (any == sAudioOn) return;
+    sAudioOn = any;
     LOG(INFO) << "call audio " << (any ? "on" : "off");
     android::base::SetProperty("vendor.qmiril.call_audio", any ? "1" : "0");
 }
@@ -190,6 +204,10 @@ int RadioVoice::findCall(std::initializer_list<int32_t> states) {
 }
 
 bool RadioVoice::dialNumber(const std::string& number) {
+    {
+        std::lock_guard lk(sCallLock);
+        nameVoiceSession();
+    }
     g_autoptr(GError) err = nullptr;
     auto* in = qmi_message_voice_dial_call_input_new();
     qmi_message_voice_dial_call_input_set_calling_number(in, number.c_str(), nullptr);

@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-# Check how the radio log shows an incoming call. Ring the phone, answer,
-# hang up, then run this.
+# Check how the logs show an incoming call. Ring the phone, answer, hang up,
+# then run this.
 # Usage: check_call.sh <serial>
 
 export ANDROID_SERIAL=${1:?usage: check_call.sh <serial>}
@@ -25,5 +25,14 @@ n=$(calls '\(DIALING\|ALERTING\)')
 [ "$n" = 0 ]; check $? "it was never reported as an outgoing call ($n reports)"
 grep -aq '> ANSWER ' <<<"$log"; check $? "Android answered it"
 [ "$(calls ACTIVE)" -gt 0 ]; check $? "it was connected"
+
+# The voice switch has to turn before the answer opens the call's audio, so
+# the radio HAL names the voice session while the phone still rings
+all=$(adb logcat -b radio -b main -d | tr -d '\r')
+first() { grep -an "$1" <<<"$all" | head -n 1 | cut -d: -f1; }
+named=$(first 'qmiril.*voice system id')
+answered=$(first '> ANSWER ')
+[ -n "$named" ] && [ -n "$answered" ] && [ "$named" -lt "$answered" ]
+check $? "the voice session was named before the answer"
 
 exit $failed

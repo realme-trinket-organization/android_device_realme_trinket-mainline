@@ -85,6 +85,7 @@ class RadioVoice : public ::android::hardware::radio::minimal::RadioSlotBase,
     void updateCallAudio(const std::vector<aidlVoice::Call>& calls);
     int findCall(std::initializer_list<int32_t> states);
     bool dialNumber(const std::string& number);
+    void nameVoiceSession();
     bool endCall(int id);
     bool manageCalls(QmiVoiceSupplementaryServiceType type);
     bool dtmf(int callId, char digit, bool start);
