@@ -119,21 +119,34 @@ for device in ("Speaker", "Earpiece"):
     script += [f"tinyplay2 tone.wav -D 0 -d {pcm[device]} >/dev/null &",
                "sleep 0.5", record(device), "wait"]
     script += apply(device, "Disable")
+# A call moves the output while sound is playing, as the speaker button does.
+# Each tinymix2 takes longer than ALSA waits for a stalled stream, so the new
+# output goes on before the old one goes off, and the input both use stays
+def leave(device):
+    return [c for c in apply(device, "Disable") if "RX_MACRO RX0 MUX" not in c]
+
+script += apply("Speaker")
+script += [f"tinyplay2 long.wav -D 0 -d {pcm['Speaker']} >/dev/null 2>&1 & p=$!",
+           record("moved_from")]
+script += apply("Earpiece") + leave("Speaker") + [record("moved_to")]
+script += apply("Speaker") + leave("Earpiece") + [record("moved_back")]
+script += ["kill $p 2>/dev/null; wait $p 2>/dev/null"] + apply("Speaker", "Disable")
 script += apply("Mic", "Disable")
 script += [f"tinymix2 -D 0 set '{name}' \"$s{i}\" >/dev/null"
            for i, name in enumerate(controls)]
 open(f"{work}/run.sh", "w").write("\n".join(script) + "\n")
 
-with wave.open(f"{work}/tone.wav", "wb") as w:
-    w.setparams((1, 2, 48000, 0, "NONE", ""))
-    w.writeframes(b"".join(
-        struct.pack("<h", int(8192 * math.sin(2 * math.pi * i / 48)))
-        for i in range(3 * 48000)))
+for name, seconds in (("tone", 3), ("long", 10)):
+    with wave.open(f"{work}/{name}.wav", "wb") as w:
+        w.setparams((1, 2, 48000, 0, "NONE", ""))
+        w.writeframes(b"".join(
+            struct.pack("<h", int(8192 * math.sin(2 * math.pi * i / 48)))
+            for i in range(seconds * 48000)))
 EOF
 on_phone 'mkdir -p /data/local/tmp/check_audio'
-adb push "$work/tone.wav" "$work/run.sh" /data/local/tmp/check_audio/ >/dev/null
+adb push "$work/tone.wav" "$work/long.wav" "$work/run.sh" /data/local/tmp/check_audio/ >/dev/null
 on_phone 'sh /data/local/tmp/check_audio/run.sh'
-for name in silence Speaker Earpiece; do
+for name in silence Speaker Earpiece moved_from moved_to moved_back; do
     adb pull "/data/local/tmp/check_audio/$name.wav" "$work/" >/dev/null 2>&1
 done
 python3 -I - "$work" <<'EOF' || failed=1
@@ -166,11 +179,18 @@ def tone(samples):
 silence = load("silence")
 rms = math.sqrt(sum(s * s for s in silence) / len(silence)) if silence else 0
 check(rms > 0, f"the built-in mic records (noise level {rms:.0f})")
-for name in ("Speaker", "Earpiece"):
+def heard(name, text):
     level = tone(load(name))
     gain = 20 * math.log10(max(level, 0.01) / max(tone(silence), 0.01))
-    check(gain >= 20 and level >= 10,
-          f"the mic hears the {name.lower()} (tone {level:.0f}, {gain:+.0f} dB)")
+    check(gain >= 20 and level >= 10, f"{text} (tone {level:.0f}, {gain:+.0f} dB)")
+    return level
+
+speaker = heard("Speaker", "the mic hears the speaker")
+heard("Earpiece", "the mic hears the earpiece")
+heard("moved_from", "a long tone starts on the speaker")
+heard("moved_to", "it moves to the earpiece while playing")
+back = tone(load("moved_back"))
+check(back >= speaker / 2, f"and back to the speaker while playing (tone {back:.0f})")
 sys.exit(failed)
 EOF
 
