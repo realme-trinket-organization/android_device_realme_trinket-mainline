@@ -88,10 +88,34 @@ Both run the stock firmware from the modem partition, reached through the link
 
 The sound card drives the earpiece, the speaker and the built-in mic, through the
 ALSA UCM profile in `configs/audio/ucm/`. Call audio stays in the DSP, between
-the modem and the same ports, through the kernel's `CS-Voice` PCM. A call on the
-first SIM is heard in both directions; a call on the second SIM is not tried. The
-headset is not done. The second mic, if the phone has one, is not routed: the
-stock system does not use it either.
+the modem and the same ports, through the kernel's `CS-Voice` PCM. Calls on the
+first SIM, and incoming calls on the second, are heard in both directions; an
+outgoing call on the second SIM is not tried. The headset is not done. The second
+mic, if the phone has one, is not routed: the stock system does not use it
+either.
+
+The DSP has a voice session per SIM. The radio layer names a call's session in
+`vendor.qmiril.call_vsid` when the call is dialed or starts to ring, and init
+turns the sound card's `Voice Subscription` switch to it.
+`tools/check_voice_switch.sh <serial>` checks the switch without a call, and
+`tools/check_call.sh <serial>` checks an incoming one.
+
+With both SIMs on 4G, a call to the first SIM can get a busy tone while the
+phone does not ring at all. Seen with a Tri SIM first and a by.U SIM second,
+with mobile data on or off. Tri rang with by.U taken out, with Tri limited to 2G,
+or with by.U limited to 2G. The last one keeps 4G on the data SIM, at the cost of
+4G on the other one (a 4G-only network such as Smartfren can not be used that
+way):
+
+```
+adb shell cmd phone set-allowed-network-types-for-users -s 1 1000000000000011
+```
+
+Why is not known. While limited like that, the second SIM is still reported as on
+4G, without a network name.
+
+Turning a SIM off in Settings does nothing: the radio layer accepts the request
+and ignores it.
 
 The radio layer in `radio/` is cherry-picked from the OnePlus 2 port,
 `msm8994-mainline/android_device_oneplus_oneplus2_mainline`. It talks QMI to the
