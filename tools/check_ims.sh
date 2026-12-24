@@ -47,8 +47,13 @@ for s in 0 1; do
     esac
 done
 
+# Without it Android sets up no IMS connection. 2 is "supported"
+vops=$(on_phone 'dumpsys telephony.registry' |
+    awk '/Phone Id=/ { split($0, a, "Phone Id="); id = a[2] + 0 }
+         /^ *mServiceState=/ && /mVopsSupport = 2/ { print id + 1 }')
 log=$(on_phone 'logcat -b all -d')
 for n in $slots; do
+    grep -qx "$n" <<<"$vops"; check $? "slot $n: the network offers voice over LTE"
     state=$(grep -aE "IMS registration state [0-9]+ on access network [0-9]+, slot $n\$" <<<"$log" |
         tail -n 1 | sed -E 's/.*registration state ([0-9]+).*/\1/')
     [ "$state" = 1 ]; check $? "slot $n: registered (state ${state:-never reported})"
