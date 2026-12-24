@@ -111,6 +111,17 @@ Restarting the modem alone does not work: after a crash injected through
 `debugfs` it came up, reported a stalled initialization 40 seconds later, and
 the phone rebooted.
 
+### Mobile data is lost after a reconnect
+
+Apps reach the network only through per-app routing rules, which Connectivity
+adds for the first data network after boot, some seconds after it connects. A
+later network gets none (`ip rule` has no `uidrange` entry for it), and `ping`
+reports "Network is unreachable" until the next boot. Turning data off and on is
+enough to see it. The cause is not known; it was there before the VoLTE work.
+
+`tools/check_data.sh` needs a default data SIM, set before the boot, and fails
+if it runs before the rules are in.
+
 ## Stage 1 results
 
 Android on a RMX2030, 2026-12-22:
