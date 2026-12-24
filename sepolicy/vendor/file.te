@@ -1,2 +1,5 @@
 # What the IPA driver says about its data path
 type vendor_sysfs_ipa, fs_type, sysfs_type;
+
+# The copies of the modem's storage that rmtfs writes
+type vendor_rmtfs_metadata_file, file_type;

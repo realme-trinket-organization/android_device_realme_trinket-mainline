@@ -1,0 +1,3 @@
+# The copies of the modem's storage, see oppo_nv/rmtfs_oppo.rc
+allow rmtfs vendor_rmtfs_metadata_file:dir rw_dir_perms;
+allow rmtfs vendor_rmtfs_metadata_file:file create_file_perms;

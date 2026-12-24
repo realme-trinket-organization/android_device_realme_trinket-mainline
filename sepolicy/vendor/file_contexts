@@ -1,3 +1,4 @@
 /dev/wwan0qmi[0-9]+                                         u:object_r:wwan_device:s0
 /dev/wwan0at[0-9]+                                          u:object_r:wwan_device:s0
+/metadata/vendor_rmtfs(/.*)?                                 u:object_r:vendor_rmtfs_metadata_file:s0
 /vendor/bin/hw/android\.hardware\.radio-service\.qmi        u:object_r:hal_radio_default_exec:s0

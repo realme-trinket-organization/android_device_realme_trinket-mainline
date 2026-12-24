@@ -74,9 +74,14 @@ The radio layer in `radio/` is cherry-picked from the OnePlus 2 port,
 modem over QRTR. Its data path was written for another network accelerator and
 does not work here yet.
 
-The modem gets its storage from `rmtfs`, which runs read-only: nothing the
-modem writes is kept, and `modemst1`, `modemst2`, `fsg` and `fsc` do not
-change. Keep it that way. They hold the IMEI and the radio calibration.
+The modem gets its storage from `rmtfs`, which only ever reads `modemst1`,
+`modemst2`, `fsg` and `fsc`. The first time the modem opens one, `rmtfs -C`
+copies it to `/metadata/vendor_rmtfs`, and from then on the modem reads and
+writes the copy, so its settings last across a reboot. Never let it write the
+partitions: they hold the IMEI and the radio calibration, and so do the copies.
+Deleting that directory and rebooting goes back to what the partitions hold, as
+does a factory reset. Another system that writes the partitions leaves the
+copies as they were.
 
 The modem also asks for `/oppo/oem_partion`, the NV data of the board, and has
 no IMEI without it. `oppo_nv/` puts it together at boot from the phone's own
@@ -84,10 +89,10 @@ no IMEI without it. `oppo_nv/` puts it together at boot from the phone's own
 read-only. It knows projects 19631, 19632 and 19743. Only a 19743 unit
 provisioned for Indonesia was tried.
 
-Serving that file needs `rmtfs -F`, which upstream does not have. Take
-`hardware/mainline/qcom` from branch `bringup/sm6125` of
-`realme-trinket-organization/android_hardware_mainline_qcom`. With the
-upstream repository `rmtfs` does not start, and the modem gets no storage.
+Serving that file needs `rmtfs -F`, and the copies `rmtfs -C`, which upstream
+does not have. Take `hardware/mainline/qcom` from branch `bringup/sm6125` of
+`realme-trinket-organization/android_hardware_mainline_qcom`. With the upstream
+repository `rmtfs` does not start, and the modem gets no storage.
 
 Sensors are off. They need `hexagonrpcd`, and without it the `libssc` backend
 holds up the boot until the watchdog restarts Android, so

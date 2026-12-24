@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-# Check the modem of a phone that runs Android with root adb, and that the
-# modem's storage partitions are unchanged.
+# Check the modem of a phone that runs Android with root adb, that the modem's
+# storage partitions are unchanged, and that what it writes is kept in copies.
 # Usage: check_modem.sh <serial> <sha256 list>
 #
 # The list holds sha256sum lines for modemst1.img, modemst2.img, fsg.img and
@@ -50,6 +50,19 @@ done
 # The file server must never write the modem's storage
 on_phone 'ps -A -o ARGS' | grep -E '(^|/)rmtfs ' | grep -qE ' -r( |$)'
 check $? "rmtfs is read-only"
+# What the modem writes is kept in copies, which the next boot reads back
+on_phone 'ps -A -o ARGS' | grep -E '(^|/)rmtfs ' | grep -qF -- ' -C /metadata/vendor_rmtfs '
+check $? "rmtfs keeps the modem's writes in copies"
+# The modem opens these at boot. It gets a copy of fsc when it asks for it
+for part in modemst1 modemst2 fsg; do
+    size=$(on_phone "blockdev --getsize64 /dev/block/by-name/$part")
+    copy=$(on_phone "stat -c %s /metadata/vendor_rmtfs/$part 2>/dev/null")
+    [ -n "$copy" ] && [ "$copy" = "$size" ]; check $? "$part has a copy (${copy:-none})"
+done
+# A policy left over in /odm would not know the copies' label
+label=u:object_r:vendor_rmtfs_metadata_file:s0
+[ "$(on_phone "printf %s $label > /sys/fs/selinux/context && echo known" 2>/dev/null)" = known ]
+check $? "the loaded policy knows the copies' label"
 
 # Device management and network access, the services the radio HAL uses
 services=$(on_phone 'qrtr-lookup' | awk '$1 == 2 || $1 == 3 { seen[$1] = 1 } END { print length(seen) }')
