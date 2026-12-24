@@ -3,9 +3,9 @@
 One tree for realme 5 (RMX1911), 5s (RMX1925), 5i (RMX2030) and 5 NFC
 (RMX1927), all Snapdragon 665 (SM6125). Kernel: Android common kernel 6.18.
 
-Work in progress. Android boots, and the screen, touch, sound, modem and
-Bluetooth work. There is no Wi-Fi yet, and `/data` is not encrypted: do not
-use it with real accounts.
+Work in progress. Android boots, and the screen, touch, sound, modem,
+Bluetooth and Wi-Fi work, though the hotspot has a fault (see Wi-Fi). `/data`
+is not encrypted: do not use it with real accounts.
 
 ## Rescue
 
@@ -222,6 +222,29 @@ number. `tools/check_bt_address.sh` checks that script without a phone, and
 
 Calls through a Bluetooth headset are not done: the call audio stays in the
 audio DSP.
+
+## Wi-Fi
+
+The WCN3990 again, driven by `ath10k_snoc`. Its firmware runs on the modem,
+which reads it from the modem partition through `tqftpserv`. The board data is
+the phone's own `bdwlan.bin` there, linked into the vendor firmware directory.
+linux-firmware's generic `board-2.bin` is not installed: the driver would take
+it first.
+
+The firmware gives the driver no address. `set_wlan_address.sh` asks the modem
+for the phone's factory address once it answers, and `wlanaddr` sets it as soon
+as `wlan0` exists. Without a vendor Wi-Fi service Android does not know it as
+the factory address, so "Use device MAC" for a network keeps whatever address
+`wlan0` has at the time.
+
+The hotspot takes `wlan0` over. Afterwards Wi-Fi shows as on but does not work
+until it is turned off and on again: without a vendor Wi-Fi service, Android's
+`WifiNative.onInterfaceDestroyed` does not tell the station that it lost
+`wlan0`.
+
+`tools/check_wlan_address.sh` checks the address script without a phone, and
+`tools/check_wifi.sh <serial>` checks Wi-Fi on a running one. Neither prints an
+address or a network name.
 
 ## Stage 1 results
 
