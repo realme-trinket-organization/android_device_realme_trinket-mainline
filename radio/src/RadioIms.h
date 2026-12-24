@@ -18,6 +18,8 @@ namespace oneplus2::radio {
 
 class RadioIms : public ::aidl::android::hardware::radio::ims::BnRadioIms {
   public:
+    explicit RadioIms(int slot) : mSlot(slot) {}
+
     ::ndk::ScopedAStatus setResponseFunctions(
             const std::shared_ptr<::aidl::android::hardware::radio::ims::IRadioImsResponse>& resp,
             const std::shared_ptr<::aidl::android::hardware::radio::ims::IRadioImsIndication>& ind)
@@ -46,6 +48,7 @@ class RadioIms : public ::aidl::android::hardware::radio::ims::BnRadioIms {
 
   private:
     std::shared_ptr<::aidl::android::hardware::radio::ims::IRadioImsResponse> respond();
+    const int mSlot;
     std::mutex mLock;
     std::shared_ptr<::aidl::android::hardware::radio::ims::IRadioImsResponse> mResponse;
     std::shared_ptr<::aidl::android::hardware::radio::ims::IRadioImsIndication> mIndication;

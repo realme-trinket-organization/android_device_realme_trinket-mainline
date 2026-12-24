@@ -81,7 +81,7 @@ static void main() {
         s.voice = publish<RadioVoice>(name, s.context);
         const auto instance = RadioIms::descriptor + "/"s + name;
         if (AServiceManager_isDeclared(instance.c_str())) {
-            auto ims = ndk::SharedRefBase::make<RadioIms>();
+            auto ims = ndk::SharedRefBase::make<RadioIms>(static_cast<int>(index) - 1);
             gHals.push_back(ims);
             CHECK_EQ(AServiceManager_addService(ims->asBinder().get(), instance.c_str()), STATUS_OK);
             LOG(INFO) << "published " << instance;

@@ -42,7 +42,8 @@ ScopedAStatus RadioIms::setSrvccCallInfo(int32_t serial, const std::vector<aidl:
 ScopedAStatus RadioIms::updateImsRegistrationInfo(int32_t serial,
                                                   const aidl::ImsRegistration& registration) {
     LOG(INFO) << "IMS registration state " << static_cast<int>(registration.regState)
-              << " on access network " << static_cast<int>(registration.accessNetworkType);
+              << " on access network " << static_cast<int>(registration.accessNetworkType)
+              << ", slot " << mSlot + 1;
     if (auto r = respond()) r->updateImsRegistrationInfoResponse(ok(serial));
     return ScopedAStatus::ok();
 }
