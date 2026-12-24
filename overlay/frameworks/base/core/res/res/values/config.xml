@@ -10,4 +10,7 @@
     <!-- A SIM card put in while the phone runs is noticed, so there is no
          need to ask for a restart. -->
     <bool name="config_hotswapCapable">true</bool>
+
+    <!-- VoLTE through the IMS stack that runs in Android. -->
+    <bool name="config_device_volte_available">true</bool>
 </resources>
