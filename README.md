@@ -104,16 +104,35 @@ holds up the boot until the watchdog restarts Android, so
 ### VoLTE does not work yet
 
 Android has its IMS stack and carrier settings, checked with
-`tools/check_ims.sh <serial> [slots] [calls]`, but no SIM registers: the network
-offers no voice over LTE, so Android sets up no IMS connection.
+`tools/check_ims.sh <serial> [slots] [calls]`, but no SIM registers. Tried with
+a by.U SIM (Telkomsel's network) and an Indosat SIM, neither of which had VoLTE
+on the phone's stock system. Smartfren, which has its own profile in the
+firmware, was not tried: there was no SIM.
 
-The modem runs the carrier profile saved in its storage, here the generic one
-(`common/row` under `modem_pr/mcfg`), which asks for circuit-switched voice
-only. With `oppo_exp/malay/volte/celcom` the modem asked Telkomsel, on the first
-SIM, for voice over LTE and was offered none. Indosat on the second SIM offered
-none either, but whether the profile applied to that SIM was not checked. Whether
-those SIMs get VoLTE on this phone with its stock system is not known. Smartfren, which has its own profile
-in the firmware, was not tried: there was no SIM.
+- Both networks report no voice over LTE, so Android sets up no IMS connection.
+  With the `oppo_exp/malay/volte/celcom` modem profile the modem asked by.U for
+  voice over LTE and was offered none. The modem otherwise runs `common/row`,
+  which asks for circuit-switched voice only.
+- Made to set the connection up anyway, both networks grant an IPv4 `ims`
+  connection, and by.U refuses an IPv6 one. Neither puts a P-CSCF address in
+  it, the SIMs have no ISIM to take one from, and
+  `pcscf.ims.mnc010.mcc510.3gppnetwork.org` does not resolve on by.U, so there
+  is no server to register with. No P-CSCF has reached the radio HAL yet: treat
+  its query for one as untested.
+- [Telkomsel's VoLTE page](https://www.telkomsel.com/volte) names its prepaid
+  and Halo customers, not by.U, asks for VoLTE to be activated on the number,
+  and lists no realme 5, 5i or 5s.
+
+The modem allows one `ims` connection for both SIMs: while one SIM has it, the
+other's fails with "call already present" (cause not found). A SIM without VoLTE
+can take it when its request goes out before the network's answer about voice is
+known, seen once after airplane mode, and would then block the other SIM.
+
+For a test, this lifts the block on the first SIM until the next reboot:
+
+```
+adb shell cmd phone cc set-value -s 0 ims.ims_pdn_enabled_in_no_vops_support_int_array 0 1
+```
 
 To switch profiles, name one that `--pdc-list-configs=software` shows by the
 SHA-1 of its `mcfg_sw.mbn`, as colon separated bytes:
