@@ -71,8 +71,7 @@ one, is not routed: the stock system does not use it either.
 
 The radio layer in `radio/` is cherry-picked from the OnePlus 2 port,
 `msm8994-mainline/android_device_oneplus_oneplus2_mainline`. It talks QMI to the
-modem over QRTR. Its data path was written for another network accelerator and
-does not work here yet.
+modem over QRTR.
 
 The modem gets its storage from `rmtfs`, which only ever reads `modemst1`,
 `modemst2`, `fsg` and `fsc`. The first time the modem opens one, `rmtfs -C`
