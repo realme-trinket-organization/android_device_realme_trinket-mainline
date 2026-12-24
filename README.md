@@ -105,16 +105,27 @@ holds up the boot until the watchdog restarts Android, so
 ### VoLTE does not work yet
 
 Android has its IMS stack and carrier settings, checked with
-`tools/check_ims.sh <serial> [slots] [calls]`, but no SIM registers. The modem
-runs the carrier profile saved in its own storage, here the generic one
-(`common/row` under `modem_pr/mcfg`), which has the modem's IMS off. The network
-then offers no voice over LTE.
+`tools/check_ims.sh <serial> [slots] [calls]`, but no SIM registers: the network
+offers no voice over LTE, so Android sets up no IMS connection.
 
-`qmicli --pdc-activate-config` switches to a profile with IMS on, but the modem
-reads it only when it restarts, and `rmtfs` keeps nothing across a reboot.
-Restarting the modem alone does not work: after a crash injected through
-`debugfs` it came up, reported a stalled initialization 40 seconds later, and
-the phone rebooted.
+The modem runs the carrier profile saved in its storage, here the generic one
+(`common/row` under `modem_pr/mcfg`), which asks for circuit-switched voice
+only. With `oppo_exp/malay/volte/celcom` the modem asked Telkomsel, on the first
+SIM, for voice over LTE and was offered none. Indosat on the second SIM offered
+none either, but whether the profile applied to that SIM was not checked. Whether
+those SIMs get VoLTE on this phone with its stock system is not known. Smartfren, which has its own profile
+in the firmware, was not tried: there was no SIM.
+
+To switch profiles, name one that `--pdc-list-configs=software` shows by the
+SHA-1 of its `mcfg_sw.mbn`, as colon separated bytes:
+
+```
+adb shell qmicli -d qrtr://0 --pdc-activate-config=software,<id>
+adb shell qmicli -d qrtr://0 --dms-set-operating-mode=shutting-down
+```
+
+The modem saves the choice as it powers down, then crashes, and the phone
+reboots with the new profile. Restarting the modem alone does not work here.
 
 ### Mobile data is lost after a reconnect
 
