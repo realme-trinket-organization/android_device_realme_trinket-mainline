@@ -38,6 +38,11 @@ PRODUCT_COPY_FILES += \
     $(foreach f,realme-trinket HiFi,\
         $(DEVICE_PATH)/configs/audio/ucm/$(f).conf:$(TARGET_COPY_OUT_VENDOR)/etc/alsa/ucm2/conf.d/sm6125/$(f).conf)
 
+# Calls
+# init turns the sound card's voice switch with it
+PRODUCT_PACKAGES += \
+    tinymix.vendor
+
 # Dynamic partitions
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 

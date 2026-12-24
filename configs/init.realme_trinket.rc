@@ -5,6 +5,24 @@
 
 import /vendor/etc/init/hw/init.mainline.qcom.rc
 
+# Calls
+# The audio DSP has one voice session per SIM. The radio HAL names the session
+# of a call in vendor.qmiril.call_vsid, and the sound card's switch has to point
+# at it before the call's audio starts. The radio HAL may not open the sound
+# card, so init does it. 10C01000 and 10DC1000 are the IDs the radio HAL falls
+# back to.
+on property:vendor.qmiril.call_vsid=11C05000
+    exec_background - system audio -- /vendor/bin/tinymix "Voice Subscription" Primary
+
+on property:vendor.qmiril.call_vsid=10C01000
+    exec_background - system audio -- /vendor/bin/tinymix "Voice Subscription" Primary
+
+on property:vendor.qmiril.call_vsid=11DC5000
+    exec_background - system audio -- /vendor/bin/tinymix "Voice Subscription" Secondary
+
+on property:vendor.qmiril.call_vsid=10DC1000
+    exec_background - system audio -- /vendor/bin/tinymix "Voice Subscription" Secondary
+
 # Remote processors
 on boot
     # The firmware partition is mounted by now. qcom-common then starts the

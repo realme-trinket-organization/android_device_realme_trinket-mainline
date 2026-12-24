@@ -1,0 +1,11 @@
+# tinymix, run by init to point the sound card's voice switch at the SIM of a call
+type vendor_voice_switch, domain;
+type vendor_voice_switch_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(vendor_voice_switch)
+
+allow vendor_voice_switch audio_device:dir r_dir_perms;
+allow vendor_voice_switch audio_device:chr_file rw_file_perms;
+
+# The radio HAL's property triggers it
+get_prop(vendor_init, vendor_qmiril_prop)
