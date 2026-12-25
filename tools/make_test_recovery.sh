@@ -90,7 +90,7 @@ chmod 644 "$work/overlay/prop.default"
 cat "$work/old/ramdisk" "$work/overlay.gz" > "$work/ramdisk"
 
 cmdline="console=tty0 ignore_loglevel printk.devkmsg=on panic=30 softlockup_panic=1 hardlockup_panic=1"
-cmdline="$cmdline clk_ignore_unused regulator_ignore_unused"
+cmdline="$cmdline regulator_ignore_unused"
 cmdline="$cmdline androidboot.hardware=qcom androidboot.selinux=permissive"
 cmdline="$cmdline androidboot.usbcontroller=4e00000.usb androidboot.configfs=true"
 cmdline="$cmdline androidboot.boot_devices=soc@0/4744000.mmc"
