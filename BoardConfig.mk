@@ -37,7 +37,6 @@ BOARD_KERNEL_CMDLINE := \
     androidboot.hardware=realme_trinket \
     androidboot.verifiedbootstate=orange \
     console=tty0 \
-    pd_ignore_unused \
     regulator_ignore_unused
 
 # Display
