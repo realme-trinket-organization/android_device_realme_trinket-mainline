@@ -4,8 +4,8 @@ One tree for realme 5 (RMX1911), 5s (RMX1925), 5i (RMX2030) and 5 NFC
 (RMX1927), all Snapdragon 665 (SM6125). Kernel: Android common kernel 6.18.
 
 Work in progress. Android boots, and the screen, touch, sound, modem,
-Bluetooth and Wi-Fi work, though the hotspot has a fault (see Wi-Fi). `/data`
-is not encrypted: do not use it with real accounts.
+Bluetooth and Wi-Fi work. `/data` is not encrypted: do not use it with real
+accounts.
 
 ## Rescue
 
@@ -233,14 +233,13 @@ it first.
 
 The firmware gives the driver no address. `set_wlan_address.sh` asks the modem
 for the phone's factory address once it answers, and `wlanaddr` sets it as soon
-as `wlan0` exists. Without a vendor Wi-Fi service Android does not know it as
-the factory address, so "Use device MAC" for a network keeps whatever address
-`wlan0` has at the time.
+as `wlan0` exists. The script also publishes it for the vendor Wi-Fi service,
+which gives it to Android as the factory address.
 
-The hotspot takes `wlan0` over. Afterwards Wi-Fi shows as on but does not work
-until it is turned off and on again: without a vendor Wi-Fi service, Android's
-`WifiNative.onInterfaceDestroyed` does not tell the station that it lost
-`wlan0`.
+The hotspot and the station share `wlan0`, so Android stops one for the other.
+Android tells the station only when there is a vendor Wi-Fi service, so the
+tree has AOSP's, with a small chip library in `wifi/`. Without it, Wi-Fi shows
+as on after a hotspot but does nothing.
 
 `tools/check_wlan_address.sh` checks the address script without a phone, and
 `tools/check_wifi.sh <serial>` checks Wi-Fi on a running one. Neither prints an

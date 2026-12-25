@@ -1,0 +1,2 @@
+# The phone's Wi-Fi address, published by set_wlan_address.sh
+get_prop(hal_wifi_default, vendor_wlan_address_prop)

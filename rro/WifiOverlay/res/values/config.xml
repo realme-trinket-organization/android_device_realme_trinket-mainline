@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+
+     SPDX-FileCopyrightText: The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+
+-->
+<resources>
+    <!-- The hotspot keeps the phone's own address. A random one would stay on
+         wlan0, which the station uses next. -->
+    <bool name="config_wifi_ap_mac_randomization_supported">false</bool>
+</resources>

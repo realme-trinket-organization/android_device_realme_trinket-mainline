@@ -142,8 +142,13 @@ TARGET_FOLLOWS_LATEST_VINTF_TARGET_LEVEL := true
 
 # Wi-Fi: the WCN3990. The modem runs its firmware; the board data is the
 # phone's own, on the modem partition. wlan0 gets the address the modem keeps.
+# Android needs a vendor service to restart Wi-Fi after a hotspot.
 PRODUCT_PACKAGES += \
+    RealmeTrinketWifiOverlay \
+    android.hardware.wifi-service.realme_trinket \
     firmware_ath10k_WCN3990_hw1.0_firmware-5.bin \
+    libwifi-hal-realme_trinket \
     set_wlan_address \
     symlink_firmware_ath10k_board \
+    wifi_vendor_hals_realme_trinket \
     wlanaddr

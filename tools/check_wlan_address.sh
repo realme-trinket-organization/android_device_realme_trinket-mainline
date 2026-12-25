@@ -5,7 +5,8 @@
 #
 
 # Check configs/set_wlan_address.sh on this computer, with a made-up modem:
-# which address it gives wlan0 for each answer. No phone is needed.
+# which address it publishes and gives wlan0 for each answer. No phone is
+# needed.
 # Usage: check_wlan_address.sh
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,10 +18,11 @@ sed "s#/vendor/bin/sh#/bin/sh#; s#/vendor/bin/#$work/#g" \
     "$here/../configs/set_wlan_address.sh" >"$work/script" || exit 2
 ln -s "$(command -v grep)" "$(command -v sed)" "$work/"
 printf '#!/bin/sh\necho "wlanaddr $*" >>%s\n' "$work/calls" >"$work/wlanaddr"
-chmod +x "$work/wlanaddr"
+printf '#!/bin/sh\necho "setprop $*" >>%s\n' "$work/calls" >"$work/setprop"
+chmod +x "$work/wlanaddr" "$work/setprop"
 
 failed=0
-check() { # <text> <qmicli exit code> <qmicli output> <expected call>
+check() { # <text> <qmicli exit code> <qmicli output> <expected calls>
     printf '#!/bin/sh\ncat <<EOF\n%s\nEOF\nexit %s\n' "$3" "$2" >"$work/qmicli"
     chmod +x "$work/qmicli"
     : >"$work/calls"
@@ -36,7 +38,8 @@ check() { # <text> <qmicli exit code> <qmicli output> <expected call>
 answer() { printf "[qrtr://0] MAC address read:\n\tSize: '6' bytes\n\tContents:\n\t\t%s" "$1"; }
 
 check "the modem's address, last byte first" 0 "$(answer 06:05:04:03:02:01)" \
-    "wlanaddr wlan0 01:02:03:04:05:06"
+    "setprop vendor.wlan.factory_address 01:02:03:04:05:06
+wlanaddr wlan0 01:02:03:04:05:06"
 check "an address of zeros is none" 0 "$(answer 00:00:00:00:00:00)" ""
 check "a modem without an address" 1 \
     "error: couldn't get MAC address: QMI protocol error (16): 'NotProvisioned'" ""
