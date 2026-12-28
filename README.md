@@ -137,7 +137,8 @@ read-only. It knows projects 19631, 19632 and 19743. Only a 19743 unit
 provisioned for Indonesia was tried.
 
 Serving that file needs `rmtfs -F`, and the copies `rmtfs -C`, which upstream
-does not have. Take `hardware/mainline/qcom` from branch `bringup/sm6125` of
+does not have. Take `hardware/mainline/qcom` from branch
+`bringup/sm6125-wifi` of
 `realme-trinket-organization/android_hardware_mainline_qcom`. With the upstream
 repository `rmtfs` does not start, and the modem gets no storage.
 
@@ -230,6 +231,10 @@ which reads it from the modem partition through `tqftpserv`. The board data is
 the phone's own `bdwlan.bin` there, linked into the vendor firmware directory.
 linux-firmware's generic `board-2.bin` is not installed: the driver would take
 it first.
+
+`tqftpserv` needs a commit to find that firmware. It is on the branch of
+`hardware/mainline/qcom` that the modem needs too. Without it there is no
+`wlan0`.
 
 The firmware gives the driver no address. `set_wlan_address.sh` asks the modem
 for the phone's factory address once it answers, and `wlanaddr` sets it as soon
