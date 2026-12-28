@@ -104,14 +104,6 @@ prebuilt_etc {
     src: "wifi/vendor_hals.xml",
 }
 
-runtime_resource_overlay {
-    name: "RealmeTrinketWifiOverlay",
-    resource_dirs: ["rro/WifiOverlay/res"],
-    manifest: "rro/WifiOverlay/AndroidManifest.xml",
-    vendor: true,
-    sdk_version: "current",
-}
-
 // Reads the Bluetooth address from the modem
 sh_binary {
     name: "set_bt_address",

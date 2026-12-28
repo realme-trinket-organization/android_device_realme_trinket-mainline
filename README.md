@@ -241,10 +241,10 @@ for the phone's factory address once it answers, and `wlanaddr` sets it as soon
 as `wlan0` exists. The script also publishes it for the vendor Wi-Fi service,
 which gives it to Android as the factory address.
 
-The hotspot and the station share `wlan0`, so Android stops one for the other.
-Android tells the station only when there is a vendor Wi-Fi service, so the
-tree has AOSP's, with a small chip library in `wifi/`. Without it, Wi-Fi shows
-as on after a hotspot but does nothing.
+A hotspot runs beside Wi-Fi, on `wlan1`. The tree has AOSP's vendor Wi-Fi
+service for that, with a small chip library in `wifi/` that adds and removes
+the interface. Both share one radio, so each is slower while the other is
+busy, more so on different channels. Wi-Fi Direct is not set up.
 
 `tools/check_wlan_address.sh` checks the address script without a phone, and
 `tools/check_wifi.sh <serial>` checks Wi-Fi on a running one. Neither prints an

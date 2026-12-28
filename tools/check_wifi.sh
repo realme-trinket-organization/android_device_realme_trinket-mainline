@@ -6,10 +6,10 @@
 
 # Check Wi-Fi on a running phone: the driver runs the modem's Wi-Fi firmware,
 # wlan0 and Android have the phone's own address, and Android can turn it on
-# and off, find networks, start a hotspot and go back to Wi-Fi. Addresses and network names are compared or
-# counted, never printed. The screen has to be unlocked.
-# With a saved network in range it also joins that and sends data, before and
-# after the hotspot.
+# and off, find networks and run a hotspot beside Wi-Fi. Addresses and network
+# names are compared or counted, never printed. The screen has to be unlocked.
+# With a saved network in range it also joins that and sends data, before,
+# beside and after a hotspot.
 # Each step waits for Android to report it: stop the script if one never does.
 # Usage: check_wifi.sh <serial> [--reboot]
 # --reboot first restarts the phone with Wi-Fi on.
@@ -41,6 +41,11 @@ turn() { # enabled|disabled
     is_enabled
     [ $? = $want ]
 }
+# Android can call Wi-Fi enabled while a hotspot has taken its interface
+has_station() {
+    on_phone 'ip link show wlan0; iw dev wlan0 info' |
+        awk '/[<,]UP[,>]/ { up = 1 } $1 == "type" { type = $2 } END { exit !(up && type == "managed") }'
+}
 is_connected() { on_phone 'cmd wifi status' | grep -q '^Wifi is connected'; }
 has_saved_network() {
     on_phone 'cmd wifi list-networks' | grep -qE '^[0-9]+ '
@@ -49,6 +54,8 @@ has_saved_network() {
 # a scan. Give up after 5 scans, as the network may be out of range.
 joins() {
     local since
+    # A scan would never report
+    has_station || return 1
     for _ in 1 2 3 4 5; do
         is_connected && break
         since=$(now)
@@ -151,32 +158,39 @@ fi
 check $? "Wi-Fi turns off and on again"
 
 hotspot=1
-made_way=1
-came_back=1
+own=1
+beside=1
+removed=1
 if has_interface; then
     name=los-check-$RANDOM
     password=$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')
-    hotspot_since=$(now)
     on_phone "cmd wifi start-softap $name wpa2 $password" |
         grep -q 'SAP is enabled successfully'
     hotspot=$?
-    # Both use wlan0, so Android has to stop the station for the hotspot
-    on_phone "logcat -d -T '$hotspot_since'" | grep -q 'STA iface wlan0 was destroyed'
-    made_way=$?
-    stop_since=$(now)
-    on_phone 'cmd wifi stop-softap' >/dev/null
-    # Otherwise the station never stopped, and nothing starts it again
-    if [ $made_way = 0 ]; then
-        wait_log "$stop_since" 'entering ConnectModeState'
-        came_back=$?
-    fi
+    # With the hotspot on an interface of its own, the station keeps wlan0
+    ap=$(on_phone 'iw dev' | awk '$1 == "Interface" { i = $2 } $1 == "type" && $2 == "AP" { print i }')
+    [ -n "$ap" ] && [ "$ap" != wlan0 ] &&
+        [ "$(on_phone "cat /sys/class/net/$ap/address")" != "$(on_phone 'cat /sys/class/net/wlan0/address')" ]
+    own=$?
+    [ $hotspot = 0 ] && is_enabled && has_station
+    beside=$?
 fi
 check $hotspot "a hotspot starts"
-check $made_way "the station makes way for the hotspot"
-check $came_back "Wi-Fi comes back after the hotspot"
+check $own "the hotspot has its own interface and address"
+check $beside "Wi-Fi stays on beside the hotspot"
 if has_saved_network; then
     joins
-    check $? "a saved network takes the phone back after the hotspot"
+    check $? "a saved network carries data beside the hotspot"
+fi
+if has_interface; then
+    on_phone 'cmd wifi stop-softap' >/dev/null
+    [ -n "$ap" ] && [ "$ap" != wlan0 ] && adb shell "! test -e /sys/class/net/$ap" && is_enabled
+    removed=$?
+fi
+check $removed "the hotspot's interface goes with it"
+if has_saved_network; then
+    joins
+    check $? "a saved network carries data after the hotspot"
 fi
 
 if on_phone 'cmd wifi status' | grep -q '^Wifi is connected'; then

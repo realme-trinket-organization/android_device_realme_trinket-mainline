@@ -6,7 +6,8 @@
 // AOSP's Wi-Fi vendor service with one lookup replaced: the factory address.
 // The stock one is the driver's permanent address, which ath10k makes up at
 // each boot, and Android keeps the first answer for good. Ours is the address
-// the modem keeps, published by set_wlan_address.sh.
+// the modem keeps, published by set_wlan_address.sh. The hotspot runs beside
+// the station and needs one of its own.
 
 #include <android-base/logging.h>
 #include <android-base/properties.h>
@@ -14,6 +15,7 @@
 #include <android/binder_process.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <wifi_system/interface_tool.h>
 
 #include "wifi.h"
@@ -31,7 +33,7 @@ namespace {
 class ModemAddressInterfaceTool : public android::wifi_system::InterfaceTool {
   public:
     // All zeros means unknown: Android then asks again later.
-    std::array<uint8_t, ETH_ALEN> GetFactoryMacAddress(const char*) override {
+    std::array<uint8_t, ETH_ALEN> GetFactoryMacAddress(const char* interface) override {
         const std::string value = android::base::GetProperty("vendor.wlan.factory_address", "");
         std::array<uint8_t, ETH_ALEN> address = {};
         int end = 0;
@@ -40,6 +42,8 @@ class ModemAddressInterfaceTool : public android::wifi_system::InterfaceTool {
             end != static_cast<int>(value.size())) {
             return {};
         }
+        // The same address, marked as not assigned by the manufacturer
+        if (strcmp(interface, "wlan0") != 0) address[0] |= 0x02;
         return address;
     }
 };
