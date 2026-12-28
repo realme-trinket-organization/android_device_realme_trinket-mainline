@@ -15,4 +15,4 @@ allowxperm set_wlan_address self:udp_socket ioctl { SIOCGIFINDEX SIOCSIFHWADDR }
 allow set_wlan_address self:capability net_admin;
 
 # The Wi-Fi vendor service answers Android with the same address
-set_prop(set_wlan_address, vendor_wlan_address_prop)
+set_prop(set_wlan_address, vendor_wifi_prop)

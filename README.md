@@ -137,8 +137,7 @@ read-only. It knows projects 19631, 19632 and 19743. Only a 19743 unit
 provisioned for Indonesia was tried.
 
 Serving that file needs `rmtfs -F`, and the copies `rmtfs -C`, which upstream
-does not have. Take `hardware/mainline/qcom` from branch
-`bringup/sm6125-wifi` of
+does not have. Take `hardware/mainline/qcom` from branch `bringup/sm6125` of
 `realme-trinket-organization/android_hardware_mainline_qcom`. With the upstream
 repository `rmtfs` does not start, and the modem gets no storage.
 
@@ -236,19 +235,22 @@ it first.
 `hardware/mainline/qcom` that the modem needs too. Without it there is no
 `wlan0`.
 
-The firmware gives the driver no address. `set_wlan_address.sh` asks the modem
-for the phone's factory address once it answers, and `wlanaddr` sets it as soon
-as `wlan0` exists. The script also publishes it for the vendor Wi-Fi service,
-which gives it to Android as the factory address.
+The firmware gives the driver no address. `set_wlan_address`, in
+`hardware/mainline/qcom`, asks the modem for the phone's own once it answers.
+It sets it as soon as `wlan0` exists, and publishes it for the Wi-Fi HAL.
 
-A hotspot runs beside Wi-Fi, on `wlan1`. The tree has AOSP's vendor Wi-Fi
-service for that, with a small chip library in `wifi/` that adds and removes
-the interface. Both share one radio, so each is slower while the other is
-busy, more so on different channels. Wi-Fi Direct is not set up.
+The HAL is the one all mainline devices can use,
+`hardware/mainline/common/interfaces/wifi/mainline`. Until upstream has it, take
+`hardware/mainline/common` and `device/mainline/common` from branch
+`bringup/sm6125` of `realme-trinket-organization` too. The build fails without
+them.
 
-`tools/check_wlan_address.sh` checks the address script without a phone, and
-`tools/check_wifi.sh <serial>` checks Wi-Fi on a running one. Neither prints an
-address or a network name.
+A hotspot runs beside Wi-Fi, on `wlan1`. Both share one radio, so each is slower
+while the other is busy, more so on different channels. Wi-Fi Direct is not set
+up.
+
+`tools/check_wifi.sh <serial>` checks Wi-Fi on a running phone. It prints no
+address and no network name.
 
 ## Stage 1 results
 

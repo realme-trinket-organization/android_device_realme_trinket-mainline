@@ -35,16 +35,7 @@ service set_bdaddr /vendor/bin/set_bt_address.sh
     group system
     capabilities NET_ADMIN
 
-# Wi-Fi
 # wlan0 gets the address the modem keeps too
-service set_wlan_address /vendor/bin/set_wlan_address.sh
-    class late_start
-    disabled
-    oneshot
-    user root
-    group system
-    capabilities NET_ADMIN
-
 on property:vendor.qmiril.modem_up=1
     start set_bdaddr
     start set_wlan_address
