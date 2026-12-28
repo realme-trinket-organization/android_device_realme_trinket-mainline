@@ -8,6 +8,8 @@
 # wlan0 and Android have the phone's own address, and Android can turn it on
 # and off, find networks, start a hotspot and go back to Wi-Fi. Addresses and network names are compared or
 # counted, never printed. The screen has to be unlocked.
+# With a saved network in range it also joins that and sends data, before and
+# after the hotspot.
 # Each step waits for Android to report it: stop the script if one never does.
 # Usage: check_wifi.sh <serial> [--reboot]
 # --reboot first restarts the phone with Wi-Fi on.
@@ -38,6 +40,22 @@ turn() { # enabled|disabled
     wait_log "$since" 'setting wifi state to: [134]'
     is_enabled
     [ $? = $want ]
+}
+is_connected() { on_phone 'cmd wifi status' | grep -q '^Wifi is connected'; }
+has_saved_network() {
+    on_phone 'cmd wifi list-networks' | grep -qE '^[0-9]+ '
+}
+# Join a saved network and send data over it. Android tries one by itself after
+# a scan. Give up after 5 scans, as the network may be out of range.
+joins() {
+    local since
+    for _ in 1 2 3 4 5; do
+        is_connected && break
+        since=$(now)
+        on_phone 'cmd wifi start-scan' >/dev/null
+        wait_log "$since" 'Scan results received|Scan failure received'
+    done
+    is_connected && adb shell 'ping -q -I wlan0 -c 10 -i 0.2 8.8.8.8' >/dev/null
 }
 # The modem gives the address with its last byte first
 modem_address() {
@@ -116,6 +134,13 @@ fi
 [ "$networks" -ge 1 ]
 check $? "a scan finds networks ($networks)"
 
+if has_saved_network; then
+    joins
+    check $? "a saved network takes the phone and carries data"
+else
+    echo "SKIP joining a network (none saved)"
+fi
+
 cycles=0
 if has_interface; then
     for _ in 1 2 3; do
@@ -149,6 +174,10 @@ fi
 check $hotspot "a hotspot starts"
 check $made_way "the station makes way for the hotspot"
 check $came_back "Wi-Fi comes back after the hotspot"
+if has_saved_network; then
+    joins
+    check $? "a saved network takes the phone back after the hotspot"
+fi
 
 if on_phone 'cmd wifi status' | grep -q '^Wifi is connected'; then
     echo "SKIP the hotspot leaves the address alone (connected)"
