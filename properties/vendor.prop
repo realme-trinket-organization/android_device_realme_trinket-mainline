@@ -1,3 +1,8 @@
+# APEX
+# /data has no metadata encryption, so apexd can not map its partition and
+# refuses to update an APEX without a reboot. Remove this once it has.
+apexd.config.use_fiemap=false
+
 # Audio
 # The HAL's default of 20 ms makes a 40 ms speaker buffer, which runs dry
 # while the phone is busy, as when a call rings, and the sound stutters
