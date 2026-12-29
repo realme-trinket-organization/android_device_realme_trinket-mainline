@@ -183,7 +183,10 @@ if has_saved_network; then
     check $? "a saved network carries data beside the hotspot"
 fi
 if has_interface; then
+    ap_since=$(now)
+    # The command returns before the interface is gone
     on_phone 'cmd wifi stop-softap' >/dev/null
+    [ $hotspot != 0 ] || wait_log "$ap_since" 'Soft AP is stopped'
     [ -n "$ap" ] && [ "$ap" != wlan0 ] && adb shell "! test -e /sys/class/net/$ap" && is_enabled
     removed=$?
 fi
