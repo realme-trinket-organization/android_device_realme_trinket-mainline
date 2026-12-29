@@ -63,6 +63,10 @@ PRODUCT_PACKAGES += \
 TARGET_GRAPHICS := mesa
 TARGET_GRAPHICS_COMPOSER_HAL := drm_hwcomposer
 
+# Health
+# TARGET_INITIAL_BRINGUP would select one that makes the battery up
+TARGET_HEALTH_HAL := default-aidl
+
 # HIDL
 PRODUCT_PACKAGES += \
     vndservicemanager
